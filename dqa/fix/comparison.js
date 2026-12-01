@@ -5,6 +5,26 @@ function coverage (before, after) {
   for (const b of before.measurements || []) {
     const a = (after.measurements || []).find(x => key(x) === key(b))
     if (!b.ok || !a?.ok) errors.push(`${key(b)} 측정 누락 또는 실패`)
+    if (b.exploration && a) {
+      const previous = b.exploration
+      const next = a.exploration
+      const remaining = [...(next?.fields || [])]
+      if ((previous.fields || []).some(field => {
+        const index = remaining.indexOf(field)
+        if (index < 0) return true
+        remaining.splice(index, 1)
+        return false
+      })) errors.push(`${key(b)} 기존 입력 항목을 다시 확인할 수 없습니다`)
+      for (const field of previous.oversized_fields || []) {
+        const height = next?.field_heights?.[field.field]
+        if (Number.isFinite(height) && height < field.minimum_height) errors.push(`${key(b)} ${field.field} 높이가 ${height}px로 지나치게 줄었습니다`)
+      }
+      if (previous.action?.status === 'measured' &&
+          (next?.action?.label !== previous.action.label || next.action.status !== 'measured' || next.action.feedback < previous.action.feedback ||
+            (previous.action.feedback_labels || []).some(label => !next.action.feedback_labels?.includes(label)))) {
+        errors.push(`${key(b)} 이전 제출 동작에서 나타난 검증 메시지를 다시 확인할 수 없습니다`)
+      }
+    }
     if (a && (a.page_errors || []).length > (b.page_errors || []).length) errors.push(`${key(b)} 실행 오류 증가`)
     if(a && Array.isArray(b.content) && Array.isArray(a.content)) {
       const counts=new Map();for(const c of a.content)counts.set(c,(counts.get(c)||0)+1)
@@ -15,6 +35,10 @@ function coverage (before, after) {
   for (const [screen, b] of Object.entries(before.designs || {})) {
     const a = (after.designs || {})[screen]
     if (!a || a.matched < b.matched) errors.push(`${screen} 시안 대응 요소 감소`)
+    const measuredButtons = new Set((a?.button_positions || []).map(row => row.node))
+    for (const button of b.button_positions || []) {
+      if (!measuredButtons.has(button.node)) errors.push(`${screen} ${button.label} 버튼 위치 재측정 누락`)
+    }
   }
   for (const b of before.interactions || []) {
     const a = (after.interactions || []).find(x => x.screen === b.screen && x.size === b.size)
@@ -38,12 +62,23 @@ function comparison (before, after, manifest, verdict) {
         before_targets: step.targets || {}, after_targets: next?.targets || {}, before_issues: step.issues, after_issues: next?.issues ?? null })
     }
   }
+  const designFrames = Object.entries(before.designs || {}).flatMap(([screen, a]) => {
+    const b = after.designs?.[screen]
+    const reference = manifest.design?.[screen]
+    if (!a.shot || !b?.shot || !reference?.png || !a.base ||
+        a.base !== b.base || a.base !== reference.base) return []
+    return [{
+      screen, title: reference.frame || screen, size: a.base, scroll_y: 0,
+      before: a.shot, after: b.shot, paired: true, figma: reference.png,
+      figma_base: reference.base, figma_same_size: true, before_issues: a.issues, after_issues: b.issues
+    }]
+  })
   const ignore = d => d.rule !== 'R5' && !d.accepted
   return { version: 1, created_at: new Date().toISOString(), verified: verdict.ok === true,
     before_count: before.filter(ignore).length, after_count: remeasured ? after.filter(ignore).length : null,
     fixed: verdict.fixed || [], regress: verdict.regress || [], coverage_errors: verdict.coverage_errors || [],
     remaining: (remeasured ? after : before).filter(ignore).map(d => ({ id: d.id, rule: d.rule, labels: d.labels })),
-    frames, journeys: after.journeys || [], before_journeys: before.journeys || [], interactions: after.interactions || [], before_interactions: before.interactions || [], designs: after.designs || {},
+    frames, design_frames: designFrames, journeys: after.journeys || [], before_journeys: before.journeys || [], interactions: after.interactions || [], before_interactions: before.interactions || [], designs: after.designs || {},
     note: '표시된 화면·크기·버튼의 재검증 결과입니다. 다른 화면 및 실기기 검증을 뜻하지 않습니다.' }
 }
 module.exports = { comparison, coverage }

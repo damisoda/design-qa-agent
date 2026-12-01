@@ -94,9 +94,11 @@ function dqaDesignDom (opt) {
       })
     }
     const bg = rgba(s.backgroundColor); const bw = parseFloat(s.borderTopWidth); const hasBorder = bw > 0 && s.borderTopStyle !== 'none'
-    const isCtrl = /^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName) || el.getAttribute('role') === 'button'
+    const button = el.tagName === 'BUTTON' || el.getAttribute('role') === 'button' ||
+      (el.tabIndex === 0 && s.cursor === 'pointer' && !el.matches('a, input, select, textarea'))
+    const isCtrl = button || /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)
     if (((bg && bg.a > 0.05) || hasBorder || isCtrl || (s.backgroundImage && s.backgroundImage !== 'none')) && r.width >= 8 && r.height >= 8) {
-      out.boxes.push({ ...meta(el), box: box(r), ph: /^(INPUT|TEXTAREA)$/.test(el.tagName) ? norm(el.placeholder || el.value) || null : null, fill: bg && bg.a > 0.05 ? hex(bgOf(el)) : null, raw: bg && bg.a > 0.05 ? { hex: hex(bg), a: Math.round(bg.a * 100) / 100 } : null, gradient: !!(s.backgroundImage && s.backgroundImage !== 'none' && /gradient/.test(s.backgroundImage)), border: hasBorder ? { w: bw, color: hex(rgba(s.borderTopColor)) } : null, radius: parseFloat(s.borderTopLeftRadius) || 0, display: s.display, bgimg: !!(s.backgroundImage && s.backgroundImage !== 'none' && !/gradient/.test(s.backgroundImage)) })
+      out.boxes.push({ ...meta(el), ...(button ? { button, buttonText: norm(el.innerText), viewportTop: R(r.top) } : {}), box: box(r), ph: /^(INPUT|TEXTAREA)$/.test(el.tagName) ? norm(el.placeholder || el.value) || null : null, fill: bg && bg.a > 0.05 ? hex(bgOf(el)) : null, raw: bg && bg.a > 0.05 ? { hex: hex(bg), a: Math.round(bg.a * 100) / 100 } : null, gradient: !!(s.backgroundImage && s.backgroundImage !== 'none' && /gradient/.test(s.backgroundImage)), border: hasBorder ? { w: bw, color: hex(rgba(s.borderTopColor)) } : null, radius: parseFloat(s.borderTopLeftRadius) || 0, display: s.display, bgimg: !!(s.backgroundImage && s.backgroundImage !== 'none' && !/gradient/.test(s.backgroundImage)) })
     }
     if (el.tagName === 'IMG') out.imgs.push({ ...meta(el), box: box(r), radius: parseFloat(s.borderTopLeftRadius) || 0, border: hasBorder ? { w: bw, color: hex(rgba(s.borderTopColor)) } : null, fit: s.objectFit, natural: [el.naturalWidth, el.naturalHeight], src: (el.getAttribute('src') || '').slice(0, 80) })
   }

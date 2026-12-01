@@ -108,3 +108,103 @@ test('줄 번호보다 교체 코드에 포함된 유일한 문맥이 명확하�
   assert.equal(edit.line, 1)
   assert.equal(applyRanges(text, [edit]), changed)
 })
+
+test('configured project scripts run by name and a failed team check stops approval checks', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dqa-team-check-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+    scripts: {
+      prelint: 'node -e "process.exit(2)"',
+      lint: 'node -e "process.exit(0)"',
+      typecheck: 'node -e "process.exit(3)"',
+      test: 'node -e "process.exit(0)"'
+    }
+  }))
+  const { projectScripts, verifyProjectScripts, assertProjectChecks } = require('../fix/project-checks')
+  assert.throws(() => projectScripts(['--help'], dir), /스크립트 이름/)
+  assert.throws(() => projectScripts(['lint', 'lint'], dir), /중복/)
+  assert.throws(() => projectScripts(['format'], dir), /스크립트가 없습니다/)
+  const names = projectScripts(['lint', 'typecheck', 'test'], dir)
+  const results = await verifyProjectScripts(dir, names)
+  assert.deepEqual(results.map(({ name, ok }) => ({ name, ok })), [
+    { name: 'lint', ok: true },
+    { name: 'typecheck', ok: false }
+  ])
+  assert.doesNotThrow(() => assertProjectChecks(results, ['lint']))
+  assert.throws(() => assertProjectChecks(results, names), /모두 통과/)
+})
+
+test('dependent changes in one or more files are checked together against previously read source', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dqa-batch-edit-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(root, 'a.js'), 'export function answer() {\n  return 1\n}\n')
+  fs.writeFileSync(path.join(root, 'b.js'), 'export const value = 1\n')
+  const ctx = { srcRoot: root, srcDir: '.' }
+  const { batchLineEdits } = require('../fix/source-edit')
+  const { applyEdits } = require('../fix/fix')
+  const reads = new Map([['a.js', [[1, 3]]], ['b.js', [[1, 1]]]])
+  const ops = [
+    { file: 'a.js', start: 1, end: 1, replace: 'export const answer = () => [' },
+    { file: 'a.js', start: 2, end: 3, replace: '  2\n]' },
+    { file: 'b.js', start: 1, end: 1, replace: 'export const value = 2' }
+  ]
+  assert.throws(() => lineEdit(ops[0], ctx))
+  const changed = applyEdits(root, batchLineEdits(ops, ctx, reads))
+  assert.equal(changed.get('a.js').after, 'export const answer = () => [\n  2\n]\n')
+  assert.equal(changed.get('b.js').after, 'export const value = 2\n')
+  assert.throws(() => batchLineEdits(ops, ctx, new Map([['a.js', [[1, 3]]]])), /먼저/)
+  assert.throws(() => batchLineEdits([ops[0], ops[0]], ctx, reads), /겹치는/)
+  assert.equal(fs.readFileSync(path.join(root, 'b.js'), 'utf8'), 'export const value = 1\n')
+})
+
+test('no-design profiles are explicit while paired Figma profiles still require a reference', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dqa-without-design-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const f = path.join(dir, 'profile.json')
+  const base = { local: dir, recipes: ['local/home'], ollama: { model: 'qwen3.5:4b' } }
+  fs.writeFileSync(f, JSON.stringify(base))
+  assert.throws(() => profileConfig(f, loadConfig()), /Figma/)
+  fs.writeFileSync(f, JSON.stringify({ ...base, design_required: false }))
+  assert.deepEqual(profileConfig(f, loadConfig()).design, {})
+  fs.writeFileSync(f, JSON.stringify({ ...base, design_required: false, designs: { 'local/home': './missing' } }))
+  assert.throws(() => profileConfig(f, loadConfig()), /Figma/)
+})
+
+test('the local agent verifies grouped actions as a single candidate', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dqa-agent-batch-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(root, 'app.js'), 'export const title = "Archived"\n')
+  fs.writeFileSync(path.join(root, 'view.js'), 'export const status = "Archived"\n')
+  const operations = [
+    { file: 'app.js', start: 1, end: 1, replace: 'export const title = "Active"' },
+    { file: 'view.js', start: 1, end: 1, replace: 'export const status = "Active"' }
+  ]
+  const judge = require('../judge/ollama')
+  const previous = judge.askJSON
+  const filename = require.resolve('../fix/agent')
+  const responses = operations.map(({ file, start, end }) => ({ action: 'read', file, start, end }))
+  responses.push({ action: 'edit_batch', operations })
+  judge.askJSON = async (_cfg, schema) => {
+    const ans = responses.shift()
+    assert.ok(schema.properties.action.enum.includes(ans.action))
+    return { ans }
+  }
+  delete require.cache[filename]
+  const { codeAgent } = require('../fix/agent')
+  judge.askJSON = previous
+  delete require.cache[filename]
+  let trials = 0
+  const result = await codeAgent({
+    id: 'view', rule: 'J1', kind: 'journey', labels: ['State'], screen: 'home', widths: [], evidence: [], elements: [], causes: { candidates: [] }
+  }, {
+    cfg: { ollama: { local_only: true, model: 'test' }, fix: {} }, srcRoot: root, srcDir: '.',
+    tryEdits: async edits => {
+      trials++
+      assert.deepEqual(edits.map(e => e.file), ['app.js', 'view.js'])
+      return { ok: true, fixed: ['view'] }
+    },
+    modelOnly: true, llm: true, say: () => {}
+  })
+  assert.equal(trials, 1)
+  assert.equal(result.verified, 0)
+})

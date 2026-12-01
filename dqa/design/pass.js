@@ -16,7 +16,7 @@ const baseOf = (spec) => {
 
 async function openAndExtract (browser, { origin, recipe, w, h, cfg, widths }) {
   const blocked = []
-  const ctx = await newContext(browser, { origin, width: w, height: h, allowHosts: recipe.allow_hosts, blocked, stubs: recipe._stubs, stubbed: [] })
+  const ctx = await newContext(browser, { origin, width: w, height: h, clock: recipe.clock, allowHosts: recipe.allow_hosts, blocked, stubs: recipe._stubs, stubbed: [] })
   const page = await ctx.newPage()
   try {
     await enterScreen(page, recipe, { origin, stepMs: cfg.timeouts.step_ms, gotoMs: cfg.timeouts.goto_ms, settleMs: cfg.timeouts.settle_ms })
@@ -51,6 +51,8 @@ async function designPass (browser, { origin, recipe, spec, side, ref, run, cfg,
   if (vcons(spec.nodes)) {
     try { const c = await openAndExtract(browser, { origin, recipe, w, h: h + 120, cfg, widths: true }); tall = c.dom; tall.vh_used = h + 120; await c.ctx.close() } catch (e) { tall = null }
   }
+  // Mobile innerWidth can grow when the document overflows the configured viewport.
+  a.dom.vw_used = w
   a.dom.vh_used = h
   const shot = path.join('shots', `${tag}.png`); const marked = path.join('shots', `${tag}_marked.png`)
   fs.mkdirSync(path.dirname(run.file(shot)), { recursive: true })
@@ -76,7 +78,7 @@ async function designPass (browser, { origin, recipe, spec, side, ref, run, cfg,
   await a.ctx.close()
   const defects = designDefects(cmp.issues, { screen: recipe.id, side, ref, w, h, shot, marked: outline.length ? marked : shot })
   writeJSON(run.file(path.join('design', `${side}_${recipe.id.replace(/\//g, '_')}_compare.json`)), { base: [w, h], alt: alt ? [alt.vw_used, h] : null, tall: tall ? [w, tall.vh_used] : null, ...cmp, dom_texts: a.dom.texts.length, dom_boxes: a.dom.boxes.length })
-  return { defects, summary: { base: `${w}x${h}`, matched: cmp.matched, design_texts: cmp.design_texts, issues: cmp.issues.length, offset: cmp.offset }, size: [w, h], shot }
+  return { defects, summary: { base: `${w}x${h}`, matched: cmp.matched, design_texts: cmp.design_texts, issues: cmp.issues.length, offset: cmp.offset, button_positions: cmp.button_positions }, size: [w, h], shot }
 }
 
 module.exports = { designPass, baseOf }

@@ -23,12 +23,13 @@
 <body>
 <main>
   <h1>dqa 시안 내보내기</h1>
-  <p>이 파일의 프레임을 선택하세요. dqa 웹 화면에서 파일명과 프레임을 확인하고 가져올 수 있습니다.</p>
+  <p>처음 프로젝트를 연결할 때 현재 페이지의 화면을 한 번에 가져올 수 있습니다.</p>
   <p id="file-name"></p><p id="connection" role="status">dqa 연결 확인 중</p><ul id="sel"><li>프레임을 선택하세요</li></ul>
   <label>dqa 주소<input id="host" value="http://localhost:8792"></label>
   <label>시안 묶음 이름(선택)<input id="group" placeholder="예: 신고 화면 v3"></label>
   <div class="row">
-    <button class="primary" id="send" disabled>dqa로 보내기</button>
+    <button class="primary" id="send-page" disabled>페이지 전체 보내기</button>
+    <button id="send" disabled>선택한 화면 보내기</button>
     <button id="save" disabled>파일로 받기</button>
   </div>
   <div id="msg"></div>
@@ -37,34 +38,44 @@
 const $ = (id) => document.getElementById(id)
 const say = (t, cls) => { $('msg').textContent = t; $('msg').className = cls || '' }
 let count = 0; let selection = { frames: [], file: '', page: '' }
-const clientId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `dqa-${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`; const seen = new Set(); let ack = null; let polling = false
+const clientId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `dqa-${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`; const seen = new Set(); let ack = null; let polling = false; let sendPage = false
 async function poll () {
   if (polling) return; polling = true
+  const exportPage = sendPage
+  sendPage = false
   try {
-    const r = await fetch($('host').value.replace(/\/$/, '') + '/api/figma/plugin', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DQA': '1' }, body: JSON.stringify({ client_id: clientId, ...selection, ack }) })
+    const r = await fetch($('host').value.replace(/\/$/, '') + '/api/figma/plugin', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DQA': '1' }, body: JSON.stringify({ client_id: clientId, ...selection, ack, ...(exportPage && { export_page: true }) }) })
     const j = await r.json(); if (!r.ok || !j.ok) throw new Error(j.error || '연결 실패')
     ack = null
-    $('connection').textContent = j.session_id ? 'dqa 웹 화면과 연결됨 · 웹에서 프레임을 가져오세요' : 'dqa 연결됨 · 웹 화면의 Figma 앱 열기로 이어가세요'
+    $('connection').textContent = '로컬 DQA에 연결됨'
     const c = j.command
     if (c && !seen.has(c.id)) {
       seen.add(c.id)
-      if (c.type === 'export') { say('웹에서 요청한 프레임을 가져오고 있습니다'); parent.postMessage({ pluginMessage: { type: 'export', target: 'dqa', frame_ids: c.frame_ids, request_id: c.id, session_id: c.session_id } }, '*') }
+      if (c.type === 'export') { say('DQA로 화면을 보내는 중입니다'); parent.postMessage({ pluginMessage: { type: 'export', target: 'dqa', frame_ids: c.frame_ids, request_id: c.id, session_id: c.session_id } }, '*') }
       if (c.type === 'focus') parent.postMessage({ pluginMessage: { type: 'focus', node_id: c.node_id, request_id: c.id } }, '*')
     }
-  } catch (e) { $('connection').textContent = 'dqa 웹 화면에 연결하지 못했습니다. 서버가 켜져 있는지 확인하세요.' }
+  } catch (e) {
+    if (exportPage) say(e.message, 'err')
+    else $('connection').textContent = '로컬 DQA 서버가 켜져 있는지 확인하세요.'
+  }
   finally { polling = false }
 }
 setInterval(poll, 1000)
+setInterval(() => parent.postMessage({ pluginMessage: { type: 'selection' } }, '*'), 4000)
 
 onmessage = async (e) => {
   const m = e.data.pluginMessage
   if (!m) return
   if (m.type === 'selection') {
-    selection = { frames: m.frames, file: m.file || '', page: m.page || '' }; $('file-name').textContent = `${selection.file} / ${selection.page}`
+    selection = { frames: m.frames, file: m.file || '', page: m.page || '', page_id: m.page_id, page_frames: m.page_frames, page_frame_count: m.page_frame_count }; $('file-name').textContent = `${selection.file} / ${selection.page}`
     count = m.frames.length
     poll()
-    $('sel').innerHTML = count ? m.frames.map((f) => `<li>${f.name.replace(/</g, '&lt;')} · ${f.w}×${f.h}</li>`).join('') : '<li>프레임을 선택하세요</li>'
+    $('sel').innerHTML = count ? m.frames.map((f) => `<li>${f.name.replace(/</g, '&lt;')} (${f.w}×${f.h})</li>`).join('') : '<li>프레임을 선택하세요</li>'
     $('send').disabled = $('save').disabled = !count
+    const total = m.page_frame_count || 0
+    $('send-page').disabled = !total || total > 20
+    $('send-page').textContent = total ? `페이지 전체 보내기 (${total}개)` : '페이지 전체 보내기'
+    $('send-page').title = total > 20 ? '현재 페이지에서 최대 20개까지 한 번에 보낼 수 있습니다.' : ''
   }
   if (m.type === 'focused') { ack = { id: m.request_id, ok: true, node_id: m.node_id, name: m.name, file: m.file }; say(`${m.name}을 Figma에서 선택했습니다`, 'ok'); poll() }
   if (m.type === 'focus-error') { ack = { id: m.request_id, ok: false, error: m.message }; say(m.message, 'err'); poll() }
@@ -84,7 +95,7 @@ onmessage = async (e) => {
       const j = await r.json()
       if (!r.ok || !j.ok) throw new Error(j.error || `HTTP ${r.status}`)
       if (m.request_id) { ack = { id: m.request_id, ok: true }; poll() }
-      say(`dqa에 ${j.saved.length}개 넣었습니다:\n${j.saved.map((s) => `· ${s.name} (${s.base})`).join('\n')}`, 'ok')
+      say(`dqa에 ${j.saved.length}개 넣었습니다:\n${j.saved.map((s) => `${s.name} (${s.base})`).join('\n')}`, 'ok')
       parent.postMessage({ pluginMessage: { type: 'notify', message: `dqa에 시안 ${j.saved.length}개를 넣었습니다` } }, '*')
     } catch (err) { if (m.request_id) { ack = { id: m.request_id, ok: false, error: err.message }; poll() } say(`보내지 못했습니다: ${err.message}\ndqa serve가 켜져 있는지 확인하거나 "파일로 받기"를 쓰세요.`, 'err') }
   }
@@ -92,6 +103,7 @@ onmessage = async (e) => {
 parent.postMessage({ pluginMessage: { type: 'selection' } }, '*')
 poll()
 function download (name, blob) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click() }
+$('send-page').onclick = () => { sendPage = true; say('페이지를 가져오는 중입니다'); poll() }
 $('send').onclick = () => { say('내보내는 중…'); parent.postMessage({ pluginMessage: { type: 'export', target: 'dqa' } }, '*') }
 $('save').onclick = () => { say('내보내는 중…'); parent.postMessage({ pluginMessage: { type: 'export', target: 'file' } }, '*') }
 </script>

@@ -52,11 +52,17 @@ tell application "System Events"
       perform action "AXCancel" of menu 1 of pluginMenu
       return "plugin_not_found"
     end if
-    if not (exists menu item "dqa 시안 내보내기" of menu 1 of developmentMenu) then
+    set exporter to missing value
+    repeat with labelText in {"dqa 페이지 내보내기", "dqa 시안 내보내기"}
+      if exists menu item (contents of labelText) of menu 1 of developmentMenu then
+        set exporter to menu item (contents of labelText) of menu 1 of developmentMenu
+        exit repeat
+      end if
+    end repeat
+    if exporter is missing value then
       perform action "AXCancel" of menu 1 of pluginMenu
       return "plugin_not_found"
     end if
-    set exporter to menu item "dqa 시안 내보내기" of menu 1 of developmentMenu
     if enabled of exporter is false then
       perform action "AXCancel" of menu 1 of pluginMenu
       return "file_required"

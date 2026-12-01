@@ -59,6 +59,38 @@ test('시안 목록: 저장 → 목록 → 이름으로 찾기', () => {
 const T = (i, text, box, style, extra = {}) => ({ i, tag: 'p', cls: [], pcls: [], label: text, path: `p${i}`, anc: extra.anc || [0], full: text, own: text, mixed: false, box, line: box, style: { fontSize: 16, fontWeight: 400, lineHeight: 24, letterSpacing: 0, color: '#111111', ...style }, display: extra.display || 'block' })
 const B = (l, t, w, h) => ({ left: l, top: t, right: l + w, bottom: t + h, width: w, height: h })
 
+test('버튼 위치: 시안에서 버튼과 나란히 놓인 라벨을 찾아 화면 상단 좌표를 비교한다', () => {
+  const spec = toSpec({
+    ...restDoc,
+    children: [{
+      id: '1:7', name: 'Action card', type: 'FRAME',
+      absoluteBoundingBox: { x: 100, y: 695, width: 375, height: 66 },
+      children: [
+        { id: '1:8', name: 'Primary_Button', type: 'RECTANGLE', absoluteBoundingBox: { x: 186, y: 700, width: 204, height: 49 } },
+        { ...restDoc.children[1], characters: '저장', absoluteBoundingBox: { x: 135, y: 718, width: 305, height: 16 } }
+      ]
+    }]
+  }, {})
+  const button = { i: 4, tag: 'div', label: '변경 내용 저장', buttonText: '저장', button: true, box: B(86, 570, 204, 49), viewportTop: 554 }
+  const dom = { vw: 375, vh: 812, texts: [T(5, '저장', B(170, 589, 34, 16), {}, { anc: [4, 0] })], boxes: [button] }
+  const findings = (page) => compareDesign(spec, page, null).issues.filter(x => x.metric === 'button_top_diff')
+
+  assert.deepStrictEqual(findings(dom).map(x => [x.design.id, x.prop, x.design_value, x.impl_value, x.value]), [
+    ['1:8', 'viewport-top', 600, 554, 46]
+  ])
+  assert.deepStrictEqual(findings({ ...dom, boxes: [{ ...button, viewportTop: 589 }] }), [])
+  assert.deepStrictEqual(findings({ ...dom, boxes: [{ ...button, viewportTop: 584 }] }), [])
+  assert.deepStrictEqual(findings({ ...dom, vw: 320 }), [])
+  spec.nodes[0].children[0].name = 'Action / Primary'
+  assert.deepStrictEqual(
+    findings({ ...dom, vw: 771, vh: 1670, vw_used: 375, vh_used: 812 }).map(x => x.value),
+    [46]
+  )
+  const ambiguous = compareDesign(spec, { ...dom, boxes: [button, { ...button, i: 6 }] }, null)
+  assert.ok(ambiguous.unmeasured.some(x => x.node === '1:8' && x.property === 'viewport-top'))
+  assert.ok(!ambiguous.issues.some(x => x.metric === 'button_top_diff'))
+})
+
 test('색 비교: 반투명 채움은 뒤 배경과 합성된 실제 색으로 비교한다', () => {
   const spec = { base: '375x812', frame: { width: 375, height: 812, fill: { hex: '#C9D8E6' } }, nodes: [
     { id: 'p', name: 'pill', type: 'FRAME', x: 100, y: 60, w: 140, h: 24, fill: { hex: '#000000', opacity: 0.18 }, radius: 12, children: [

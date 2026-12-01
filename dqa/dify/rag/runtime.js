@@ -20,7 +20,7 @@ async function inventoryFor (id, cfg, interact) {
   const host=await serveDist(target.dist);const browser=await launch();const screens=[]
   try {
     for (const r of m.recipes.slice(0,4)) {
-      const recipe=loadRecipe(r.id);const [w,h]=m.sizes[0];const ctx=await newContext(browser,{origin:host.origin,width:w,height:h,allowHosts:recipe.allow_hosts,stubs:recipe._stubs,blocked:[],writes:[],stubbed:[]})
+      const recipe=loadRecipe(r.id);const [w,h]=m.sizes[0];const ctx=await newContext(browser,{origin:host.origin,width:w,height:h,clock:recipe.clock,allowHosts:recipe.allow_hosts,stubs:recipe._stubs,blocked:[],writes:[],stubbed:[]})
       try { const page=await ctx.newPage();await enterScreen(page,recipe,{origin:host.origin,stepMs:cfg.timeouts.step_ms,gotoMs:cfg.timeouts.goto_ms,settleMs:cfg.timeouts.settle_ms});await settle(page,{stableMs:150,timeoutMs:1500});const facts=await page.evaluate(collectInventory);screens.push({screen:r.id,...facts}) } finally {await ctx.close()}
     }
   } finally {await browser.close();host.close()}

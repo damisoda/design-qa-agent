@@ -61,6 +61,10 @@ async function main () {
   } else if (cmd === 'design' && sub === 'pull') {
     const r = await require('./design/figma_rest').pull({ url: args.url, name: args.name, group: args.group })
     console.log(`시안 목록에 넣음: ${r.name} (${r.base}, 노드 ${r.nodes}개, 스타일 토큰 ${r.tokens}개${r.png ? '' : ', 그림 없음'}) → dqa check … --design ${r.name}`)
+  } else if (cmd === 'design' && sub === 'import-mcp') {
+    const { assertAllowedPath, readJSON } = require('./core/util')
+    if (typeof args.file !== 'string') throw Error('design import-mcp --file <Figma MCP 스냅샷 JSON>')
+    console.log(JSON.stringify(require('./design/figma-mcp').importSnapshot(readJSON(assertAllowedPath(args.file, cfg)))))
   } else if (cmd === 'doctor') {
     process.exitCode = await require('./ops/doctor').doctor(args, cfg)
   } else if (cmd === 'up') {

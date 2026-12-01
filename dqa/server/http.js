@@ -60,6 +60,17 @@ function listRuns () {
   return fs.readdirSync(RUNS).filter((n) => fs.existsSync(path.join(RUNS, n, 'manifest.json')) && !n.includes('recipe-test')).sort().reverse().slice(0, 60).map(runSummary).filter(Boolean)
 }
 
+function historyRuns () {
+  if (!fs.existsSync(RUNS)) return []
+  const report = require('./final-report')
+  return fs.readdirSync(RUNS, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && !entry.name.includes('recipe-test'))
+    .map(({ name }) => report.history(path.join(RUNS, name), {
+      running: current?.id === name || webJob?.id === name, legacyJob: current?.id === name ? current.kind : null
+    }))
+    .filter(Boolean).sort((a, b) => Date.parse(b.started) - Date.parse(a.started)).slice(0, 60)
+}
+
 // 검사 요청을 CLI 인자로 바꾼다. 허용 목록 밖의 값은 거부한다.
 function toArgs (body, cfg) {
   const a = ['check']
@@ -408,7 +419,29 @@ async function handle (req, res, cfg) {
     if (p === '/health') return send(res, 200, { ok: true, running: current ? current.id : webJob ? webJob.id : null })
     if (p === '/api/options') return send(res, 200, { recipes: listRecipes(), dists: Object.entries(cfg.dists).map(([name, d]) => ({ name, note: d.note })), profiles: Object.entries(cfg.profiles).map(([name, s]) => ({ name, sizes: s.map((x) => x.join('x')) })), default_profile: cfg.default_profile, repos: Object.entries(cfg.repos).map(([name, r]) => ({ name, title: r.title })), model: cfg.dify.llm_model, reporter: 'dify', facts_max: cfg.dify.facts_max })
     if (p === '/api/doctor') return send(res, 200, await checks(cfg))
+    if (p === '/api/runs' && u.searchParams.get('view') === 'history') return send(res, 200, { runs: historyRuns() })
     if (p === '/api/runs') return send(res, 200, { running: current ? current.id : webJob ? webJob.id : null, runs: listRuns() })
+    const reportRoute = p.match(/^\/reports\/([\w][\w.-]*)$/)
+    if (reportRoute) {
+      const [, id] = reportRoute
+      const dir = safeRunDir(id)
+      const running = current?.id === id || webJob?.id === id
+      const standalone = u.searchParams.get('download') === '1'
+      const report = require('./final-report')
+      if (!dir) return send(res, 404, { error: '검사 기록을 찾지 못했습니다.' })
+      if (standalone && report.history(dir, { running })?.state === 'running') return send(res, 409, { error: '검사가 끝나면 최종 보고서를 받을 수 있습니다.' })
+      const html = report.render(dir, { standalone, running })
+      if (!html) return send(res, 404, { error: '검사 기록을 찾지 못했습니다.' })
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+        ...(standalone && { 'Content-Disposition': `attachment; filename="dqa-${id}-report.html"` })
+      })
+      return res.end(html)
+    }
+    if (p === '/api/linked-review/status') {
+      try { return send(res, 200, require('../workflow/linked-review').status(u.searchParams.get('run'))) }
+      catch (error) { return send(res, 404, { error: error.message }) }
+    }
     if (p === '/api/accept') return send(res, 200, loadAccept())
     if (p === '/api/figma/session') return send(res, 200, figmaConnection.snapshot())
     if (p.startsWith('/api/figma/result/')) return send(res, 200, { result: figmaConnection.result(p.slice('/api/figma/result/'.length)) })
@@ -505,25 +538,51 @@ async function handle (req, res, cfg) {
         const body = await readBody(req, 40 * 1024 * 1024)
         const lib = require('../design/library')
         if (body.session_id && (!body.items || !body.items.length)) throw new Error('내보낸 프레임이 없습니다. Figma 선택을 확인해 주세요')
-        const items = (body.items || []).slice(0, 30).map(it => body.session_id ? figmaConnection.decorate(body, it) : it)
-        const saved = items.map(it => lib.save({ name: it.name, spec: it.spec, pngB64: it.png, group: body.session_id ? null : body.group || null, source: 'figma-plugin' }))
+        const provided = (body.items || []).slice(0, 30)
+        const items = body.session_id ? figmaConnection.decorateItems(body, provided) : provided
+        const saved = items.map(it => ({ ...lib.save({ name: it.name, spec: it.spec, pngB64: it.png, group: body.session_id ? null : body.group || null, source: it.batch && body.session_id ? 'figma-batch' : 'figma-plugin' }), frame_id: it.spec.frame?.id }))
         if (body.session_id) figmaConnection.imported(body, saved)
         return send(res, 200, { ok: true, saved })
       } catch (e) { return send(res, 400, { ok: false, error: e.message }) }
     }
     try {
       const body = await readBody(req)
+      if (p === '/api/linked-review/figma') {
+        const result = await require('../design/figma-mcp').inventory(body.url)
+        return send(res, 200, { url: result.url, files: result.files.length, frames: result.frames.length, source: result.source, exported_at: result.exported_at })
+      }
+      if (p === '/api/linked-review/github') {
+        return send(res, 200, await require('../workflow/linked-review').githubStatus(body.url))
+      }
+      if (p === '/api/linked-review/start') return send(res, 202, require('../workflow/linked-review').start(body))
       if (p === '/api/figma/watch') return send(res, 200, { ok: true, ...await figmaConnection.watch() })
       if (p === '/api/figma/open') return send(res, 200, { ok: true, ...await figmaConnection.connect(body) })
       if (p === '/api/local/connect') return send(res, 200, require('./local-selection').connect(body, cfg))
       if (p === '/api/local/inspect') return send(res, 200, require('./local-selection').inspect(body.local, cfg))
+      if (p === '/api/figma/refresh-batch') {
+        if (!Array.isArray(body.designs) || !body.designs.length || body.designs.length > 20) throw new Error('전체 검사에 연결할 Figma 시안 1~20개가 필요합니다')
+        const lib = require('../design/library')
+        const files = body.designs.map(name => {
+          const f = typeof name === 'string' && lib.find(name)
+          if (!f) throw new Error('연결한 Figma 시안을 찾을 수 없습니다')
+          return readJSON(f)
+        })
+        return send(res, 200, { ok: true, ...figmaConnection.refreshBatch(files, body.use_current_page === true) })
+      }
       if (p === '/api/figma/refresh') {
         const lib = require('../design/library'); const f = lib.find(body.design)
         if (!f) throw new Error('가져온 시안을 찾을 수 없습니다')
         return send(res, 200, { ok: true, ...figmaConnection.refresh(path.basename(path.dirname(f)), readJSON(f)) })
       }
       if (p === '/api/figma/import') return send(res, 200, { ok: true, ...figmaConnection.importSelection(body) })
-      if (p === '/api/figma/plugin') return send(res, 200, { ok: true, ...figmaConnection.poll(body) })
+      if (p === '/api/figma/plugin') {
+        const result = figmaConnection.poll(body)
+        if (body.export_page === true) {
+          const { session } = figmaConnection.importSelection({ client_id: body.client_id, all: true })
+          result.session_id = session.id
+        }
+        return send(res, 200, { ok: true, ...result })
+      }
       if (p === '/api/figma/focus') {
         const dir = safeRunDir(body.run_id); if (!dir) throw new Error('검사 기록이 없습니다')
         const row = require('../core/inspection').readInspections(path.join(dir, 'inspections.jsonl')).find(x => x.id === body.inspection_id)

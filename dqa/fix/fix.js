@@ -17,6 +17,7 @@ const { codeAgent } = require('./agent')
 const { designPass } = require('../design/pass')
 const { interactPass } = require('../interact/probe')
 const { designCss, textEdits } = require('../design/suggest')
+const { projectScripts, verifyProjectScripts } = require('./project-checks')
 const sizeEq = (a, b) => String(Array.isArray(a) ? a.join('x') : a).split('@')[0] === String(Array.isArray(b) ? b.join('x') : b).split('@')[0]
 
 // ── 스타일 키 찾기 ─────────────────────────────────────────────
@@ -244,6 +245,10 @@ function makeScratch (srcRoot, dir, cfg) {
 // 빌드 인자에 {out}이 있으면 그 자리에 출력 폴더를 넣고, 없으면 --output-dir을 붙인다(돌아오길 expo export).
 // 빌드 인자가 없으면(정적 사이트) 사본 자체가 결과다. {out}을 받지 않는 도구는 build/·dist/를 옮긴다(react-scripts).
 function build (appDir, repoCfg, outDir, timeoutMs) {
+  if (repoCfg.runtime === 'next') {
+    fs.rmSync(path.join(appDir, '.next'), { recursive: true, force: true })
+    return Promise.resolve({ ok: true, ms: 0 })
+  }
   if (!repoCfg.build_args) {
     fs.rmSync(path.join(appDir, outDir), { recursive: true, force: true })
     fs.symlinkSync('.', path.join(appDir, outDir)) // 사본 폴더 자체를 띄운다
@@ -256,7 +261,8 @@ function build (appDir, repoCfg, outDir, timeoutMs) {
     const child = spawn('npx', args, { cwd: appDir, env: { ...process.env, ...repoCfg.build_env } })
     child.stdout.on('data', (c) => { log += c }); child.stderr.on('data', (c) => { log += c })
     const tm = setTimeout(() => child.kill('SIGTERM'), timeoutMs)
-    child.on('exit', (code) => {
+    child.on('error', (error) => { log += error.message })
+    child.on('close', (code) => {
       clearTimeout(tm)
       if (!hasOut && repoCfg.name === 'local') for (const d of ['build', 'dist']) { const p = path.join(appDir, d); if (code === 0 && fs.existsSync(path.join(p, 'index.html'))) { fs.rmSync(path.join(appDir, outDir), { recursive: true, force: true }); fs.renameSync(p, path.join(appDir, outDir)); break } }
       resolve({ ok: code === 0 && fs.existsSync(path.join(appDir, outDir, 'index.html')), ms: Date.now() - t0, log: log.slice(-3000) })
@@ -264,8 +270,10 @@ function build (appDir, repoCfg, outDir, timeoutMs) {
   })
 }
 
-async function measureBuild (browser, distDir, recipes, sizes, run, cfg, side, designs, interactions, sizesBy) {
-  const s = await serveDist(distDir)
+async function measureBuild (browser, distDir, recipes, sizes, run, cfg, side, designs, interactions, sizesBy, repoCfg) {
+  const s = repoCfg?.runtime === 'next'
+    ? await require('../targets/next').serveNext(path.dirname(distDir), repoCfg.build_env, cfg.fix.build_timeout_ms)
+    : await serveDist(distDir)
   try {
     const out = []; out.measurements = []; out.interactions = []; out.designs = {}; out.journeys = []
     for (const r of recipes) {
@@ -281,7 +289,7 @@ async function measureBuild (browser, distDir, recipes, sizes, run, cfg, side, d
         const widest = Math.max(...screenSizes.map((x) => (Array.isArray(x) ? x[0] : Number(String(x).split('x')[0]))))
         checks.push(async () => {
           const dp = await designPass(browser, { origin: s.origin, recipe: r, spec: designs[r.id], side, ref: side, run, cfg, altWidth: widest })
-          return { defects: dp.defects, design: dp.summary }
+          return { defects: dp.defects, design: { ...dp.summary, shot: dp.shot } }
         })
       }
       for (const [key, previous] of Object.entries(interactions || {}).filter(([key]) => key === r.id || key.startsWith(r.id + '@'))) {
@@ -312,7 +320,7 @@ async function measureBuild (browser, distDir, recipes, sizes, run, cfg, side, d
     for (const d of out) { const old = merged.get(d.id); if (old) { old.widths.push(...d.widths); old.max_px = Math.max(old.max_px || 0, d.max_px || 0) } else merged.set(d.id, d) }
     const rows = [...merged.values()]; rows.failed = out.failed; rows.measurements = out.measurements; rows.interactions = out.interactions; rows.designs = out.designs; rows.journeys = out.journeys
     return rows
-  } finally { s.close() }
+  } finally { await s.close() }
 }
 
 function judgeAfter (original, after, targetIds) {
@@ -382,6 +390,7 @@ async function fixRun (args, cfg) {
   if (!runId || !fs.existsSync(path.join(runDir, 'manifest.json'))) throw new Error('--run <실행 ID>가 필요하다')
   const m = readJSON(path.join(runDir, 'manifest.json'))
   if (m.status === 'incomplete' || m.error || (m.failures || []).length) throw new Error('검사가 불완전해 수정 검증을 시작하지 않는다. 검사 실패를 해결한 뒤 다시 검사한다')
+  if (m.exploration?.forms) cfg = { ...cfg, explore_forms: true }
   const original = readJSON(path.join(runDir, 'defects.json'), [])
   const head = m.targets.head
   if (head.kind === 'url') throw new Error('로컬 주소 대상은 사본을 만들 수 없어 수정 검증을 하지 않는다(빌드·저장소 대상만)')
@@ -393,7 +402,8 @@ async function fixRun (args, cfg) {
   const ev = createRun('fix', runId) // 같은 실행 폴더의 events.jsonl에 이어 쓴다
   const say = (msg) => ev.event('fix', msg)
   // 모든 미승인 결함을 대상으로 한다. CSS 규칙을 먼저 시도하고, 동작 결함은 제한된 코드 에이전트 루프로 검증한다.
-  const targets = original.filter((d) => !d.accepted && d.rule !== 'R5' && (!args.defect || d.id === args.defect))
+  const requested = new Set(typeof args.defect === 'string' ? args.defect.split(',') : [])
+  const targets = original.filter((d) => !d.accepted && d.rule !== 'R5' && (!args.defect || requested.has(d.id)))
   const judgeable = (ds) => ds.filter((d) => d.rule !== 'R5')
   const fixDir = path.join(runDir, 'fix'); fs.mkdirSync(fixDir, { recursive: true })
   fs.rmSync(path.join(fixDir, 'comparison.json'), { force: true }); fs.rmSync(path.join(fixDir, 'fix_all.patch'), { force: true }); fs.rmSync(path.join(fixDir, 'source'), { recursive: true, force: true })
@@ -411,6 +421,7 @@ async function fixRun (args, cfg) {
   say(`사본 만드는 중: ${srcRoot} → ${scratch}`)
   makeScratch(srcRoot, scratch, cfg)
   const appDir = path.join(scratch, repoCfg.app_dir)
+  const teamScripts = projectScripts(m.local?.verification_scripts ?? cfg.fix.verification_scripts, appDir)
   const modelOnly = args['repair-mode'] === 'model-only'
   if(args['repair-mode'] && !['auto','model-only'].includes(args['repair-mode'])) throw new Error('지원하지 않는 repair-mode')
   const llmOk = args.llm !== 'off' ? await timed('model_preflight', () => preflight(cfg)) : { ok: false, reason: '--llm off' }
@@ -428,7 +439,7 @@ async function fixRun (args, cfg) {
     const baselineBuild = await build(appDir, repoCfg, 'dist-dqa-baseline', cfg.fix.build_timeout_ms)
     if (!baselineBuild.ok) throw new Error('수정 전 사본 빌드 실패: ' + baselineBuild.log)
     say('수정 전 기준 화면과 버튼을 다시 확인합니다')
-    const before = await timed('baseline_validation', () => measureBuild(browser, path.join(appDir, 'dist-dqa-baseline'), recipes, sizes, ev, cfg, 'fix-before', designs, m.interact_summary, m.recipe_sizes))
+    const before = await timed('baseline_validation', () => measureBuild(browser, path.join(appDir, 'dist-dqa-baseline'), recipes, sizes, ev, cfg, 'fix-before', designs, m.interact_summary, m.recipe_sizes, repoCfg))
     fs.rmSync(path.join(appDir, 'dist-dqa-baseline'), { recursive: true, force: true })
     if (before.failed) throw new Error('수정 전 재측정 실패. 해결 판정을 중단합니다')
     if (before.journeys.some(j=>!j.ok)) say('수정 전 사용자 흐름 실패를 기록했습니다. 중간 후보는 악화 금지, 최종 사본은 모든 흐름 통과가 필요합니다')
@@ -444,7 +455,9 @@ async function fixRun (args, cfg) {
       if (ob && d.elements?.[0]?.other) Object.assign(d.elements[0].other, { cls: ob.cls, tag: ob.tag, pcls: ob.pcls, ancestors: ob.ancestors })
     }
     writeJSON(path.join(fixDir, 'before-defects.json'), before)
-    const proposals = new Map(targets.map(d => [d.id, d.kind === 'journey' ? [] : [...require('./source-edit').svgColorEdits(d,srcRoot), ...ruleEdits(d, srcRoot), ...cssRuleEdits(d, srcRoot), ...require('./struct-edits').structEdits(d, srcRoot, setDecls), ...textEdits(d, srcRoot)]]))
+    const proposals = new Map(targets.map(d => [d.id, d.kind === 'journey' ? [] : [
+      ...require('../code/form-context').formStructuralEdits(d, { srcRoot, srcDir: repoCfg.src_dir }),
+      ...require('./source-edit').svgColorEdits(d,srcRoot), ...ruleEdits(d, srcRoot), ...cssRuleEdits(d, srcRoot), ...require('./struct-edits').structEdits(d, srcRoot, setDecls), ...textEdits(d, srcRoot)]]))
     const { groupTargets, designContracts, finalState, componentUsages } = require('./app-plan')
     const plan = { schema: 1, run_id: runId, status: 'running', policy: 'all-registered-screens', budgets: { tasks: cfg.fix.max_defects, model_steps_per_task: 12, edits_per_task: 3 }, screens: recipes.map(r => r.id), sizes, contracts: designContracts(designs), code_usage: componentUsages(srcRoot, recipes), tasks: require('./app-plan').prioritize(groupTargets(targets, proposals, recipes.map(r => r.id)), targets).slice(0, cfg.fix.max_defects), started_at: new Date().toISOString() }
     result.app_plan = plan
@@ -467,57 +480,88 @@ async function fixRun (args, cfg) {
       if ([...changed.keys()].some(rel => !fs.realpathSync(path.join(scratch, rel)).startsWith(scratchRoot))) {
         return { ok: false, error: '사본 밖을 가리키는 소스 경로는 수정할 수 없습니다' }
       }
-      for (const [rel, st] of changed) fs.writeFileSync(path.join(scratch, rel), st.after)
+      const touched = []
       const outDir = `dist-dqa-fix${attemptNo}`
-      say(`${label}: 빌드 중`)
-      const b = await timed('candidate_build', () => build(appDir, repoCfg, outDir, cfg.fix.build_timeout_ms), { attempt: attemptNo, final })
+      let b
       let verdict = { ok: false }
-      if (b.ok) {
-        say(`${label}: 빌드 ${(b.ms / 1000).toFixed(1)}초, 검증 시작`)
-        const sourceHash = cfg.performance?.reuse_static_validation && !repoCfg.build_args ? perf.sourceDigest(scratch) : null
-        const cacheKey = sourceHash ? validationContext + ':' + sourceHash : null
-        let after = null
-        if (final && cacheKey && perf.reusable(lastValidation, cacheKey)) {
-          after = lastValidation.after
-          say(`동일한 정적 사본: 후보 ${lastValidation.attempt}에서 완료한 전체 화면·크기·버튼 검증을 최종 결과로 사용합니다`)
-          result.timings.push({ stage: 'final_validation_reuse', ms: 0, ok: true, source_attempt: lastValidation.attempt })
-        } else {
-          const quick = !final && cfg.performance?.fail_fast_overflow ? perf.quickTarget(targets, targetIds, recipes, sizes) : null
-          if (quick) {
-            const probe = await timed('target_probe', () => measureBuild(browser, path.join(appDir, outDir), [{ ...quick.recipe, journeys: [] }], [quick.size], ev, cfg, `probe${attemptNo}`, null, null), { attempt: attemptNo })
-            const still = quick.ids.filter(id => probe.some(d => d.id === id))
-            if (probe.failed || still.length) {
-              verdict = { ok: false, still, regress: [], fixed: [], failed_sizes: probe.failed || 0, error: probe.failed ? '대상 크기 재측정 실패' : '기존 넘침이 남아 전체 검증 전에 수정을 되돌립니다', validation_scope: 'target-only', after: [] }
-              say(verdict.error)
+      try {
+        for (const [rel, st] of changed) {
+          touched.push([rel, st.before])
+          fs.writeFileSync(path.join(scratch, rel), st.after)
+        }
+        say(`${label}: 빌드 중`)
+        b = await timed('candidate_build', () => build(appDir, repoCfg, outDir, cfg.fix.build_timeout_ms), { attempt: attemptNo, final })
+        if (b.ok) {
+          say(`${label}: 빌드 ${(b.ms / 1000).toFixed(1)}초, 검증 시작`)
+          const sourceHash = cfg.performance?.reuse_static_validation && !repoCfg.build_args && !repoCfg.runtime ? perf.sourceDigest(scratch) : null
+          const cacheKey = sourceHash ? validationContext + ':' + sourceHash : null
+          let after = null
+          if (final && cacheKey && perf.reusable(lastValidation, cacheKey)) {
+            after = lastValidation.after
+            say(`동일한 정적 사본: 후보 ${lastValidation.attempt}에서 완료한 전체 화면·크기·버튼 검증을 최종 결과로 사용합니다`)
+            result.timings.push({ stage: 'final_validation_reuse', ms: 0, ok: true, source_attempt: lastValidation.attempt })
+          } else {
+            const quick = !final && !repoCfg.runtime && cfg.performance?.fail_fast_overflow ? perf.quickTarget(targets, targetIds, recipes, sizes) : null
+            if (quick) {
+              const probe = await timed('target_probe', () => measureBuild(browser, path.join(appDir, outDir), [{ ...quick.recipe, journeys: [] }], [quick.size], ev, cfg, `probe${attemptNo}`, null, null), { attempt: attemptNo })
+              const still = quick.ids.filter(id => probe.some(d => d.id === id))
+              if (probe.failed || still.length) {
+                verdict = { ok: false, still, regress: [], fixed: [], failed_sizes: probe.failed || 0, error: probe.failed ? '대상 크기 재측정 실패' : '기존 넘침이 남아 전체 검증 전에 수정을 되돌립니다', validation_scope: 'target-only', after: [] }
+                say(verdict.error)
+              }
+            }
+            if (!verdict.error) after = await timed(final ? 'final_validation' : 'candidate_validation', () => measureBuild(browser, path.join(appDir, outDir), recipes, sizes, ev, cfg, `fix${attemptNo}`, designs, m.interact_summary, m.recipe_sizes, repoCfg), { attempt: attemptNo })
+          }
+          if (after) {
+            verdict = {
+              ...judgeAfter(judgeable(before), judgeable(after), targetIds),
+              after: after.map(d => ({
+                id: d.id, screen: d.screen, rule: d.rule, labels: d.labels.slice(0, 3),
+                widths: d.widths.map(w => `${w.w}x${w.h}:${w.px}`),
+                position: d.design?.values?.find(v => v.prop === 'viewport-top')
+              })),
+              failed_sizes: after.failed || 0
+            }
+            verdict.coverage_errors = [...require('./comparison').coverage(before, after), ...require('../recipes/journeys').journeyRegressions(before.journeys,after.journeys,final)]
+            verdict.journeys = after.journeys || []
+            if (!verdict.ok || verdict.coverage_errors.length) {
+              const newlyFailed = verdict.journeys.filter(j => !j.ok && before.journeys.some(b => b.ok && b.id === j.id && b.screen === j.screen && b.size === j.size))
+              verdict.journey_failures = newlyFailed.slice(0, 3).map(j => `${j.id} ${j.size}: 기대 ${JSON.stringify(j.step?.expect)}. 관측 ${JSON.stringify(j.observed ?? null)}`)
+            }
+            if (after.failed || verdict.coverage_errors.length) verdict.ok = false
+            if (verdict.ok && teamScripts.length) {
+              const checkCopy = path.join(tmp, 'project-checks')
+              makeScratch(scratch, checkCopy, cfg)
+              try {
+                verdict.project_checks = await timed('project_checks', () => verifyProjectScripts(path.join(checkCopy, repoCfg.app_dir), teamScripts), { attempt: attemptNo, final })
+              } finally {
+                fs.rmSync(checkCopy, { recursive: true, force: true })
+              }
+              const failed = verdict.project_checks.find(check => !check.ok)
+              if (failed) {
+                verdict.ok = false
+                verdict.error = `팀 검증 스크립트 ${failed.name} 실패. ${failed.log}`
+                say(`팀 검증 스크립트 ${failed.name} 실패로 후보를 보류합니다`)
+              }
+            }
+            if (!final && cacheKey && cacheKey === validationContext + ':' + perf.sourceDigest(scratch)) lastValidation = { key: cacheKey, after, verdict: { ...verdict, build_ok: b.ok }, attempt: attemptNo }
+            if (final && after === lastValidation?.after) verdict.validation_reused_from = lastValidation.attempt
+            if (final) {
+              const { comparison } = require('./comparison')
+              const report = comparison(before, after, m, verdict)
+              writeJSON(path.join(fixDir, 'comparison.json'), report)
+              writeJSON(path.join(fixDir, 'after-defects.json'), after)
+              verdict.comparison = 'fix/comparison.json'
+              if (verdict.ok) for (const [rel, st] of changed) {
+                const dest = path.join(fixDir, 'source', rel); fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, st.after)
+              }
             }
           }
-          if (!verdict.error) after = await timed(final ? 'final_validation' : 'candidate_validation', () => measureBuild(browser, path.join(appDir, outDir), recipes, sizes, ev, cfg, `fix${attemptNo}`, designs, m.interact_summary, m.recipe_sizes), { attempt: attemptNo })
         }
-        if (after) {
-          verdict = { ...judgeAfter(judgeable(before), judgeable(after), targetIds), after: after.map((d) => ({ id: d.id, screen: d.screen, rule: d.rule, labels: d.labels.slice(0, 3), widths: d.widths.map((w) => `${w.w}x${w.h}:${w.px}`) })), failed_sizes: after.failed || 0 }
-          verdict.coverage_errors = [...require('./comparison').coverage(before, after), ...require('../recipes/journeys').journeyRegressions(before.journeys,after.journeys,final)]
-          verdict.journeys = after.journeys || []
-          if (!verdict.ok || verdict.coverage_errors.length) {
-            const newlyFailed = verdict.journeys.filter(j => !j.ok && before.journeys.some(b => b.ok && b.id === j.id && b.screen === j.screen && b.size === j.size))
-            verdict.journey_failures = newlyFailed.slice(0, 3).map(j => `${j.id} ${j.size}: 기대 ${JSON.stringify(j.step?.expect)}. 관측 ${JSON.stringify(j.observed ?? null)}`)
-          }
-          if (after.failed || verdict.coverage_errors.length) verdict.ok = false
-          if (!final && cacheKey && cacheKey === validationContext + ':' + perf.sourceDigest(scratch)) lastValidation = { key: cacheKey, after, verdict: { ...verdict, build_ok: b.ok }, attempt: attemptNo }
-          if (final && after === lastValidation?.after) verdict.validation_reused_from = lastValidation.attempt
-          if (final) {
-            const { comparison } = require('./comparison')
-            const report = comparison(before, after, m, verdict)
-            writeJSON(path.join(fixDir, 'comparison.json'), report)
-            writeJSON(path.join(fixDir, 'after-defects.json'), after)
-            verdict.comparison = 'fix/comparison.json'
-            if (verdict.ok) for (const [rel, st] of changed) {
-              const dest = path.join(fixDir, 'source', rel); fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, st.after)
-            }
-          }
-        }
+      } finally {
+        for (const [rel, before] of touched) fs.writeFileSync(path.join(scratch, rel), before)
+        fs.rmSync(path.join(appDir, outDir), { recursive: true, force: true })
       }
-      for (const [rel, st] of changed) fs.writeFileSync(path.join(scratch, rel), st.before) // 사본을 원래대로
-      fs.rmSync(path.join(appDir, outDir), { recursive: true, force: true })
       const patch = [...changed].map(([rel, st]) => unifiedDiff(rel, st.before, st.after, tmp)).join('\n')
       const outcome = { ...verdict, build_ok: b.ok, build_ms: b.ms, build_log: b.ok ? undefined : b.log, patch }
       if (activeTask && !final) {
@@ -537,7 +581,8 @@ async function fixRun (args, cfg) {
       item.task_id = task.id; item.target_ids = task.target_ids; item.affected_screens = task.affected_screens
       result.items.push(item)
       if (d.judge && d.judge.status === 'ok' && d.judge.verdict !== '결함') { item.skipped = `보고서 에이전트 판정이 "${d.judge.verdict}"라 고치지 않는다`; say(`${d.rule} ${d.labels.slice(0, 2).join(',')}: ${item.skipped}`); save(); continue }
-      const r = await codeAgent(d, { cfg, srcRoot, srcDir: repoCfg.src_dir, journeyEvidence: relatedJourneyEvidence(d, before.journeys), images: cfg.ollama.repair_images && d.kind === 'design' ? [m.design?.[d.screen]?.png, d.evidence?.[0]?.shot].filter(Boolean).map(f => path.join(runDir, f)) : [], sourceHints: recipes.find(r=>r.id===d.screen)?.source_hints || [], tryEdits, say, modelOnly, firstEdits: modelOnly ? [] : proposals.get(d.id), targetIds: task.target_ids, taskTargets: targets.filter(x=>task.target_ids.includes(x.id)).map(x=>({id:x.id,screen:x.screen,rule:x.rule,labels:x.labels,values:x.design?.values})), appContracts: plan.contracts, appSources: plan.code_usage, onModelCall: row => { result.timings.push({ stage: 'model_action', task: task.id, ...row }); checkpoint() }, onObservation: o => { (task.observations ||= []).push({at:new Date().toISOString(),...o}); checkpoint() }, onAction: a => { task.decisions.push({ at: new Date().toISOString(), ...a }); checkpoint() }, llm: llmOk.ok })
+      const sourceRecipe = recipes.find(recipe => recipe.id === d.screen)
+      const r = await codeAgent(d, { cfg, srcRoot, srcDir: repoCfg.src_dir, journeyEvidence: relatedJourneyEvidence(d, before.journeys), images: cfg.ollama.repair_images && d.kind === 'design' ? [m.design?.[d.screen]?.png, d.evidence?.[0]?.shot].filter(Boolean).map(f => path.join(runDir, f)) : [], sourceHints: sourceRecipe?.source_hints || [], sourceWindows: sourceRecipe?.source_windows, tryEdits, say, modelOnly, firstEdits: modelOnly ? [] : proposals.get(d.id), targetIds: task.target_ids, taskTargets: targets.filter(x=>task.target_ids.includes(x.id)).map(x=>({id:x.id,screen:x.screen,rule:x.rule,labels:x.labels,values:x.design?.values})), appContracts: plan.contracts, appSources: plan.code_usage, onModelCall: row => { result.timings.push({ stage: 'model_action', task: task.id, ...row }); checkpoint() }, onObservation: o => { (task.observations ||= []).push({at:new Date().toISOString(),...o}); checkpoint() }, onAction: a => { task.decisions.push({ at: new Date().toISOString(), ...a }); checkpoint() }, llm: llmOk.ok })
       Object.assign(item, { attempts: r.attempts, trail: r.trail, verified: r.verified })
       task.status = r.verified === null ? 'unresolved' : 'verified'; checkpoint()
     }
@@ -593,6 +638,8 @@ function fixReport (r, original) {
     if (x.verified !== null) L.push('- 결과: **검증된 수정 있음**')
     else if (x.resolved_by_combined) L.push('- 결과: 자체 수정안은 통과하지 못했지만, 다른 결함의 검증된 수정을 함께 적용하면 사라진다')
     else L.push('- 결과: 검증된 수정 없음(사람 확인 필요)')
+    const checks = x.attempts.flatMap(attempt => attempt.project_checks || [])
+    if (checks.length) L.push(`- 팀 검증 결과 ${checks.map(({ name, ok }) => `${name} ${ok ? '통과' : '실패'}`).join(', ')}`)
     if (x.trail && x.trail.length) { L.push('- 코드 에이전트 행동:'); x.trail.forEach((s) => L.push(`  - ${s.step}. ${s.action}${s.detail ? ` \`${s.detail}\`` : ''} → ${s.result}`)) }
     L.push('- 검증한 수정:')
     x.attempts.forEach((a, i) => {

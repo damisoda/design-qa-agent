@@ -7,6 +7,7 @@ const crypto = require('crypto')
 const { execFileSync, spawn } = require('child_process')
 const { home, assertAllowedPath, readJSON, writeJSON } = require('../core/util')
 const { serveDist } = require('./static')
+const { serveNext } = require('./next')
 
 const LOCAL = home('~/design-qa-cases/local')
 const h = (s, n = 12) => crypto.createHash('sha1').update(s).digest('hex').slice(0, n)
@@ -21,12 +22,13 @@ function detectProject (dir) {
   const deps = pkg ? { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) } : {}
   let kind; let build
   if (!pkg && fs.existsSync(path.join(dir, 'index.html'))) { kind = 'static'; build = null }
+  else if (deps.next && !conf.build) { kind = 'next'; build = null }
   else if (deps.expo) { kind = 'expo'; build = ['expo', 'export', '--platform', 'web', '--output-dir', '{out}'] }
   else if (deps.vite) { kind = 'vite'; build = ['vite', 'build', '--outDir', '{out}', '--emptyOutDir', '--base', '/'] }
   else if (deps['react-scripts']) { kind = 'cra'; build = ['react-scripts', 'build'] }
   else kind = 'unknown'
   if (conf.build) build = conf.build
-  const srcDir = conf.src_dir || ['src', 'app', '.'].find((s) => fs.existsSync(path.join(dir, s)))
+  const srcDir = conf.src_dir || (kind === 'next' ? ['src', '.'] : ['src', 'app', '.']).find((s) => fs.existsSync(path.join(dir, s)))
   if (kind === 'unknown' && !conf.build) throw new Error(`웹 빌드 방법을 모른다: ${dir}. .dqa.json에 "build": ["도구", "인자", "{out}"]를 적는다(정적 사이트면 index.html이 있는 폴더를 준다)`)
   return { kind, build, out_flag: build ? build.includes('{out}') : false, src_dir: srcDir, env: conf.env || {}, recipes: conf.recipes || null, widths: conf.widths || null, stubs: conf.stubs || null, design: conf.design || null, lock: ['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml'].find((f) => fs.existsSync(path.join(dir, f))) || null, name: (pkg && pkg.name) || path.basename(dir) }
 }
@@ -56,6 +58,10 @@ const nmHash = (dir, lock) => (lock && fs.existsSync(path.join(dir, lock)) ? h(f
 // 사본에서 웹 빌드. 결과는 사본 밖 outDir에 둔다
 async function buildSnapshot (snap, proj, outDir, timeoutMs) {
   if (proj.kind === 'static') return { ok: true, dist: snap, ms: 0 }
+  if (proj.kind === 'next') {
+    fs.rmSync(path.join(snap, '.next'), { recursive: true, force: true })
+    return { ok: true, dist: null, ms: 0 }
+  }
   fs.rmSync(outDir, { recursive: true, force: true })
   const args = proj.build.map((a) => (a === '{out}' ? outDir : a))
   const r = await run('npx', args, snap, { CI: '1', BROWSER: 'none', ...proj.env }, timeoutMs)
@@ -126,11 +132,20 @@ async function openLocal (args, cfg) {
     } else say('커밋 안 된 변경이 없어 단독 검사한다')
   }
 
-  const open = async (dist, src, refName, note) => { const s = await serveDist(dist); return { kind: 'local', origin: s.origin, src, dir: dist, ref: refName, note, close: s.close } }
+  const open = async (dist, src, refName, note) => {
+    const s = proj.kind === 'next' ? await serveNext(src, proj.env, timeout) : await serveDist(dist)
+    return { kind: 'local', origin: s.origin, src, dir: dist, ref: refName, note, close: s.close }
+  }
   const label = path.basename(dir)
   const head = await open(wb.dist, work, `${label}(작업 중)`, `${dir} — 커밋 안 된 변경 ${gi ? gi.dirty.length : 0}개 포함`)
-  const baseT = ref ? await open(ref.dist, ref.snap, `${label}@${ref.sha.slice(0, 8)}`, `${dir} — ${want} ${ref.sha.slice(0, 8)}`) : null
-  const repoCfg = { name: 'local', app_dir: '.', src_dir: proj.src_dir === '.' ? '' : proj.src_dir, build_args: proj.build, build_env: { CI: '1', BROWSER: 'none', ...proj.env }, tokens: null }
+  let baseT = null
+  try {
+    if (ref) baseT = await open(ref.dist, ref.snap, `${label}@${ref.sha.slice(0, 8)}`, `${dir} — ${want} ${ref.sha.slice(0, 8)}`)
+  } catch (error) {
+    await head.close()
+    throw error
+  }
+  const repoCfg = { name: 'local', ...(proj.kind === 'next' ? { runtime: 'next' } : {}), app_dir: '.', src_dir: proj.src_dir === '.' ? '' : proj.src_dir, build_args: proj.build, build_env: { CI: '1', BROWSER: 'none', ...proj.env }, tokens: null }
   return {
     head, base: baseT, repoCfg,
     recipes: proj.recipes || ['local/home'],

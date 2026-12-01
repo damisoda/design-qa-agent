@@ -83,7 +83,11 @@ function findCauses (defect, opts) {
   }
   // 라벨마다 파일별 가장 강한 일치(접근성 라벨 0.5 > 문자열 0.4 > 화면 글자 0.35 > 포함 0.15 > 주석 0.05)를 구하고,
   // 여러 파일에 흔히 나오는 라벨은 1/√(강한 일치 파일 수)로 낮춘다. 파일 점수는 라벨 평균이다.
-  const labels = [...new Set(defect.elements.flatMap((e) => [e.aria, e.label]).filter((s) => s && s.length >= 2 && s.length <= 40))].slice(0, 4)
+  const labelWords = (value) => {
+    if (!value || value.length <= 40 || defect.rule !== 'F3') return value
+    return value.slice(0, 40).replace(/\s+[^\s]*$/, '')
+  }
+  const labels = [...new Set(defect.elements.flatMap((e) => [e.aria, e.label]).map(labelWords).filter((s) => s && s.length >= 2 && s.length <= 40))].slice(0, 4)
   for (const lab of labels) {
     const best = new Map()
     for (const h of rg(lab, dir)) {

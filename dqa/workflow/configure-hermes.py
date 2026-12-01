@@ -34,8 +34,11 @@ config = {
         "dqa": {
             "command": sys.executable,
             "args": [str(DQA / "workflow" / "hermes_mcp.py")],
-            "env": {"DQA_PROJECT_REGISTRY": str(registry)},
-            "tools": {"include": ["dqa_projects", "dqa_start", "dqa_status"], "resources": False, "prompts": False},
+            "env": {
+                "DQA_PROJECT_REGISTRY": str(registry),
+                "DQA_MCP_MODEL": args.model,
+            },
+            "tools": {"include": ["dqa_projects", "dqa_options", "dqa_connect", "dqa_start", "dqa_check_all", "dqa_import_figma_mcp", "dqa_review_links", "dqa_status"], "resources": False, "prompts": False},
         },
     },
 }

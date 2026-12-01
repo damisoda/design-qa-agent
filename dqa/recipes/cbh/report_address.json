@@ -1,0 +1,42 @@
+{
+  "id": "cbh/report_address",
+  "version": 1,
+  "title": "긴급 실종 신고 주소 검색",
+  "app": "cbh",
+  "start": { "path": "/" },
+  "fixtures": "fixture.json",
+  "stubs": "stubs.json",
+  "steps": [{ "use": "cbh/report" }],
+  "ready": { "text": "인상착의", "stable_ms": 300 },
+  "scan": { "root": "#root", "scroll": "auto", "ignore": [] },
+  "widths": "mobile5",
+  "source_hints": ["src/screens/ReportScreen.tsx", "frontend/src/screens/ReportScreen.tsx"],
+  "journeys": [
+    {
+      "id": "search-university-address",
+      "stubs": [
+        { "method": "GET", "path": "/__dqa_geocode_fixture", "json": [{ "latitude": 37.5529, "longitude": 126.939 }] }
+      ],
+      "steps": [
+        { "enter_screen": true },
+        { "fill": "input[aria-label='마지막 목격 장소 주소 검색']", "value": "서강대학교 정문" },
+        { "press": "input[aria-label='마지막 목격 장소 주소 검색']", "key": "Enter" },
+        { "expect": { "selector": "[aria-label='마지막 목격 장소 지도'] + *", "text": "서강대학교 정문" } },
+        { "expect": { "selector": "[aria-label='검색한 마지막 목격 장소 지도']", "count": 1 } }
+      ]
+    },
+    {
+      "id": "search-park-address",
+      "stubs": [
+        { "method": "GET", "path": "/__dqa_geocode_fixture", "json": [{ "latitude": 37.5259, "longitude": 126.9238 }] }
+      ],
+      "steps": [
+        { "enter_screen": true },
+        { "fill": "input[aria-label='마지막 목격 장소 주소 검색']", "value": "여의도공원" },
+        { "press": "input[aria-label='마지막 목격 장소 주소 검색']", "key": "Enter" },
+        { "expect": { "selector": "[aria-label='마지막 목격 장소 지도'] + *", "text": "여의도공원" } },
+        { "expect": { "selector": "[aria-label='검색한 마지막 목격 장소 지도']", "count": 1 } }
+      ]
+    }
+  ]
+}

@@ -25,12 +25,12 @@ function fillBody (v, body) {
   return v
 }
 
-async function newContext (browser, { origin, width, height, allowHosts, blocked, stubs, stubbed, writes }) {
+async function newContext (browser, { origin, width, height, clock, allowHosts, blocked, stubs, stubbed, writes }) {
   const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, serviceWorkers: 'block', hasTouch: true, isMobile: true, locale: 'ko-KR' })
   const allow = new Set([origin, ...(allowHosts || []).map((h) => (h.startsWith('http') ? h : `https://${h}`))].map((u) => new URL(u).origin))
   // Freeze wall time only: animations, timeouts and performance.now keep advancing.
   // The same timestamp is used for baseline, candidates and all browser contexts.
-  await ctx.addInitScript(({ epoch }) => {
+  if (clock !== 'real') await ctx.addInitScript(({ epoch }) => {
     const NativeDate = Date
     function FixedDate (...args) {
       if (!new.target) return new NativeDate(epoch).toString()

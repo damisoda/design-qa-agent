@@ -143,7 +143,8 @@ async function enterScreen (page, recipe, { origin, stepMs, gotoMs, settleMs }) 
   const trail = []
   const start = recipe.start || { path: '/' }
   if (recipe.set_storage) await page.addInitScript((kv) => { for (const [k, v] of Object.entries(kv)) localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v)) }, recipe.set_storage)
-  await page.goto(start.url || origin + (start.path || '/'), { waitUntil: 'domcontentloaded', timeout: gotoMs || 30000 })
+  const response = await page.goto(start.url || origin + (start.path || '/'), { waitUntil: 'domcontentloaded', timeout: gotoMs || 30000 })
+  if (response && response.status() >= 400) throw Error(`화면 로딩 실패 HTTP ${response.status()}`)
   await settle(page, { stableMs: 300, timeoutMs: settleMs || 4000 })
   await runSteps(page, recipe.steps || [], { origin, stepMs, gotoMs, fixtures: recipe._fixtures, trail })
   const ready = recipe.ready || {}
