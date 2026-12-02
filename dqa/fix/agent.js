@@ -139,14 +139,21 @@ function allowedActions (needsReplan, scopedOnly, reads = 0) {
   return reads >= 5 ? actions.filter(a=>a!=='read' && a!=='search') : actions
 }
 
+function colorScopeOptions (d, scopes) {
+  const color = d.design?.values?.find(v => v.prop === 'background-color' && /^#[0-9a-f]{6}$/i.test(v.design))
+  const selectors = color ? scopes.filter(scope => !scope.conflicting && scope.covers_all_target_screens !== false &&
+    scope.expected_fills.length && scope.expected_fills.every(fill => fill.toUpperCase() === color.design.toUpperCase()))
+    .map(scope => scope.selector) : []
+  return { color, selectors }
+}
+
 function actionSchema(d,scopes,needsReplan,scopedOnly,reads,local=false){
  const actions = allowedActions(needsReplan,scopedOnly,reads)
  const choices = actions.filter(action => !(local && action === 'edit') &&
   !(d.kind === 'journey' && ['style', 'rn_style', 'jsx_prop'].includes(action)))
  const properties={...ACTION.properties,action:{type:'string',enum:choices}};
- const color=(d.design?.values||[]).find(v=>v.prop==='background-color'&&/^#[0-9a-f]{6}$/i.test(v.design));
- if(scopedOnly&&color){
-  const selectors=scopes.filter(s=>!s.conflicting&&s.covers_all_target_screens!==false&&s.expected_fills.length&&s.expected_fills.every(v=>v.toUpperCase()===color.design.toUpperCase())).map(s=>s.selector);
+ if(scopedOnly){
+  const { color, selectors } = colorScopeOptions(d, scopes);
   if(selectors.length){properties.selector={type:'string',enum:selectors};properties.property={type:'string',enum:[color.prop]};properties.value={type:'string',enum:[color.design]}}
  }
  return {...ACTION,properties};
@@ -275,7 +282,13 @@ async function codeAgent (d, ctx) {
   const nBranch = Math.max(1, Math.min(BRANCH_HINTS.length, Number(process.env.DQA_BRANCHES || cfg.fix?.branches || 1)))
   const tried = new Set(attempts.filter((a) => a.edits).map((a) => a.edits[0].replace.replace(/\s+/g, ' ').trim()))
   const scopes = require('./scoped-style').scopeEvidence(ctx)
-  const needsReplan0 = needsReplan; const scopedOnly0 = scopedOnly
+  const hasConflictingColorScope = scopes.some(scope => scope.conflicting && scope.covers_all_target_screens)
+  const needsReplan0 = needsReplan
+  const scopedOnly0 = scopedOnly || (hasConflictingColorScope && colorScopeOptions(d, scopes).selectors.length > 0)
+  if (scopedOnly0) {
+    const css = d.causes?.candidates?.find(candidate => /\.css$/.test(candidate.file) && Number.isInteger(candidate.line))
+    if (css) initialWindows.push({ file: css.file, start: Math.max(1, css.line - 2), end: css.line + 2 })
+  }
   for (let branch = 0; branch < nBranch; branch++) {
   const hint = BRANCH_HINTS[branch]
   needsReplan = needsReplan0; scopedOnly = scopedOnly0
@@ -314,7 +327,7 @@ async function codeAgent (d, ctx) {
         : 'Return one JSON action. If changing multiple sections or files together, use edit_batch.'
       view[last] = { ...view[last], content: view[last].content + '\n\n[이미 읽은 소스 범위]\n' + readWindows.slice(-8).join('\n\n') + '\n\n' + request }
     }
-    if (scopedOnly) view.push({role:'user',content:'[소스와 Figma에서 계산한 선택자 영향 범위]\n'+JSON.stringify(scopes)+'\n'+grouped+'\nconflicting=true인 선택자는 화면별 시안 색이 달라 전체 변경할 수 없다. 대상 결함의 기대 색과 일치하며 covers_all_target_screens=true인 범위를 선택하라. 한 화면만 포함하는 선택자는 공통 작업을 해결하지 못한다. '+(needsReplan?'지금은 replan으로 실패 원인과 새 선택자 범위를 정한다.':'다음 style 행동에는 선택자 전체를 사용하라. 필요한 코드와 영향 범위는 이미 제공되어 있다.')})
+    if (scopedOnly) view.push({role:'user',content:'[소스와 Figma에서 계산한 선택자 영향 범위]\n'+JSON.stringify(scopes)+'\n'+grouped+'\nconflicting=true인 선택자는 화면별 시안 색이 달라 전체 변경할 수 없다. 대상 결함의 기대 색과 일치하며 covers_all_target_screens=true인 범위를 선택하라. 한 화면만 포함하는 선택자는 공통 작업을 해결하지 못한다. '+(needsReplan?'지금은 replan으로 실패 원인과 새 선택자 범위를 정한다.':'아직 CSS 파일을 읽지 않았다면 소스 후보의 CSS를 먼저 read한다. 그 뒤 style 행동에 실제 선택자 전체를 사용한다.')})
     let r
     say(`${d.rule} ${d.labels.slice(0, 2).join(', ')}: 코드 에이전트가 다음 행동을 선택합니다 (${step + 1}/${maxSteps})`)
     const schema = readFiles.size || !ctx.modelOnly

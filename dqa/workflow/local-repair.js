@@ -82,10 +82,10 @@ async function localRepair (args, defaults) {
   const dir = path.join(RUNS, id)
   const output = path.join(dir, 'local-repair.json')
   fs.mkdirSync(dir, { recursive: true })
-  const lock = path.join(STATE, 'local-repair.lock')
+  const lock = mode === 'inspect' ? path.join(dir, 'inspect.lock') : path.join(STATE, 'local-repair.lock')
   let owner
   try { owner = fs.openSync(lock, 'wx') } catch (err) {
-    if (err.code === 'EEXIST') throw Error('다른 로컬 수정이 진행 중입니다. 이전 실행 상태를 확인하세요')
+    if (err.code === 'EEXIST') throw Error(mode === 'inspect' ? '같은 ID의 검사가 진행 중입니다' : '다른 로컬 수정이 진행 중입니다. 이전 실행 상태를 확인하세요')
     throw err
   }
   fs.writeFileSync(owner, JSON.stringify({ pid: process.pid, run_id: id }))

@@ -462,7 +462,7 @@ async function fixRun (args, cfg) {
       ...require('../code/form-context').formStructuralEdits(d, { srcRoot, srcDir: repoCfg.src_dir }),
       ...require('./source-edit').svgColorEdits(d,srcRoot), ...ruleEdits(d, srcRoot), ...cssRuleEdits(d, srcRoot), ...require('./struct-edits').structEdits(d, srcRoot, setDecls), ...textEdits(d, srcRoot)]]))
     const { groupTargets, designContracts, finalState, componentUsages } = require('./app-plan')
-    const plan = { schema: 1, run_id: runId, status: 'running', policy: 'all-registered-screens', budgets: { tasks: cfg.fix.max_defects, model_steps_per_task: 12, edits_per_task: 3 }, screens: recipes.map(r => r.id), sizes, contracts: designContracts(designs), code_usage: componentUsages(srcRoot, recipes), tasks: require('./app-plan').prioritize(groupTargets(targets, proposals, recipes.map(r => r.id)), targets).slice(0, cfg.fix.max_defects), started_at: new Date().toISOString() }
+    const plan = { schema: 1, run_id: runId, status: 'running', policy: 'all-registered-screens', budgets: { tasks: cfg.fix.max_defects, model_steps_per_task: 12, edits_per_task: 3 }, screens: recipes.map(r => r.id), sizes, contracts: designContracts(designs), code_usage: componentUsages(srcRoot, recipes), tasks: require('./app-plan').prioritize(groupTargets(targets, proposals, recipes.map(r => r.id)), targets), started_at: new Date().toISOString() }
     result.app_plan = plan
     const checkpoint = () => { plan.updated_at = new Date().toISOString(); writeJSON(path.join(fixDir, 'app-plan.json'), plan); save() }
     checkpoint()
@@ -575,9 +575,12 @@ async function fixRun (args, cfg) {
       return outcome
     }
 
+    let attemptedTasks = 0
     for (const task of plan.tasks) {
       const covered = result.items.find(item => item.verified !== null && task.target_ids.every(id => (item.attempts[item.verified].fixed || []).includes(id)))
       if (covered) { task.status = 'verified'; task.resolved_by_task = covered.task_id; checkpoint(); say(`공통 수정으로 함께 해결된 작업 ${task.id}: 최종 묶음 검증에서 다시 확인합니다`); continue }
+      if (attemptedTasks >= cfg.fix.max_defects) { task.status = 'budget_exhausted'; checkpoint(); continue }
+      attemptedTasks++
       activeTask = task; task.status = 'inspecting'; checkpoint()
       const d = targets.find(x => x.id === task.representative)
       const item = { defect_id: d.id, rule: d.rule, labels: d.labels.slice(0, 4), problem: d.judge && d.judge.status === 'ok' ? { problem: d.judge.problem, expected: d.judge.expected } : null, attempts: [], trail: [], verified: null }
