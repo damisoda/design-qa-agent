@@ -9,6 +9,18 @@ function observation (expected) {
   if (expected.path) return location.pathname
   const nodes = [...document.querySelectorAll(expected.selector)]
   const visible = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+  if (expected.elements) {
+    const properties = [...new Set(expected.elements.flatMap(item => Object.keys(item.styles || {})))]
+    const rows = nodes.filter(visible).map(el => {
+      const css = getComputedStyle(el)
+      return {
+        tag: el.localName,
+        text: (el.getAttribute('aria-label') || el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim(),
+        styles: Object.fromEntries(properties.map(property => [property, css.getPropertyValue(property).trim()]))
+      }
+    })
+    return expected.candidate_texts ? rows.filter(row => expected.candidate_texts.includes(row.text)) : rows
+  }
   if (expected.count !== undefined) return nodes.filter(visible).length
   const el = nodes[0]
   if (!el || !visible(el)) return null
@@ -41,6 +53,15 @@ function layoutObservation (selector) {
 }
 
 function matchesObservation (expected, value) {
+  if (expected.elements) {
+    return Array.isArray(value) && value.length === expected.elements.length &&
+      expected.elements.every((item, index) => {
+        const observed = value[index]
+        return (item.tag === undefined || item.tag === observed.tag) &&
+          (item.text === undefined || item.text === observed.text) &&
+          Object.entries(item.styles || {}).every(([property, style]) => observed.styles[property] === style)
+      })
+  }
   if (expected.path) return value === expected.path
   if (expected.count !== undefined) return value === expected.count
   if (expected.disabled !== undefined) return value === expected.disabled
@@ -85,6 +106,11 @@ async function runJourneys (browser, { origin, recipe, sizes, run, side }) {
           else if (action.reload) await page.reload({ waitUntil: 'domcontentloaded' })
           else if (action.expect) {
             const expected = action.expect
+            if (Object.hasOwn(expected, 'elements') &&
+                (typeof expected.selector !== 'string' || !expected.selector.trim() || !Array.isArray(expected.elements) ||
+                  expected.elements.some(item => !item || typeof item !== 'object' || Array.isArray(item)))) {
+              throw Error('요소 검증에는 CSS 선택자와 기대 요소 배열이 필요합니다.')
+            }
             const assertion = { expected, trigger: lastInput }
             row.assertions.push(assertion)
             if (expected.request) {
