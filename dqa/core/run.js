@@ -121,7 +121,7 @@ async function check (args, cfg) {
           const rr = { ...r, start: tg.start && tg.start !== '/' ? { path: tg.start } : r.start }
           // --scroll none: 첫 화면 한 장만 잰다(기준선 B1용)
           if (args.scroll === 'none') rr.scan = { ...(rr.scan || {}), scroll: 'none' }
-          const res = await sweep(browser, { origin: tg.origin, recipe: rr, sizes: sizesBy.get(r.id), side, run, cfg })
+          const res = await sweep(browser, { origin: tg.origin, recipe: rr, sizes: sizesBy.get(r.id), side, run, cfg: { ...cfg, observe_ui: !!t.base } })
           for (const x of res.filter((x) => !x.ok)) m.failures.push({ side, screen: r.id, size: `${x.w}x${x.h}`, error: x.error, fail_shot: x.fail_shot || null })
           measured[side].push({ recipe: r, res, ref: tg.ref })
         }
@@ -247,6 +247,11 @@ async function check (args, cfg) {
       idx[`${r.w}x${r.h}`] = (r.steps || []).map((s) => ({ y: s.y, shot: s.shot || null, marked: s.marked || null }))
     }
     writeJSON(run.file('shots.json'), shotIndex)
+    if (t.base) {
+      const changes = require('../diff/observed-ui').compareUI(measured.base, measured.head)
+      writeJSON(run.file('ui-changes.json'), changes)
+      m.observed_ui_changes = changes.length
+    }
     m.blocked_total = [...measured.base, ...measured.head].flatMap((x) => x.res).reduce((a, r) => a + (r.blocked ? r.blocked.length : 0), 0)
     m.writes_total = [...measured.base, ...measured.head].flatMap((x) => x.res).reduce((a, r) => a + (r.writes || []).length, 0)
     fs.writeFileSync(run.file('write_requests.jsonl'), [...measured.base, ...measured.head].flatMap((x) => x.res).flatMap((r) => (r.writes || []).map((q) => JSON.stringify({ side: r.side, screen: r.screen, size: `${r.w}x${r.h}`, ...q }))).join('\n'))

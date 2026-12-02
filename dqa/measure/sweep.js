@@ -41,6 +41,7 @@ async function measureOne (browser, { origin, recipe, width, height, safe, side,
       while (ys[ys.length - 1] < sc.max && ys.length < cfg.scroll.max_steps) ys.push(Math.min(sc.max, ys[ys.length - 1] + stepPx))
       res.scroll = { kind: sc.kind, max: sc.max || 0, steps: ys.length, truncated: ys[ys.length - 1] < (sc.max || 0) }
       res.issues = []; res.lines = []; res.steps = []
+      if (cfg.observe_ui && side !== 'verify') res.observed_ui = await page.evaluate(require('../diff/observed-ui').captureUI)
       for (let k = 0; k < ys.length; k++) {
         const y = ys[k]
         const actualY = k === 0 ? 0 : await page.evaluate(dqaScrollTo, y)

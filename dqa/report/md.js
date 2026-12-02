@@ -55,6 +55,7 @@ function reportMd (m, defects, resolved, codeFindings) {
   L.push(`|---|---|---|---|---|---|`)
   L.push(`| ${s.new} | ${s.worsened} | ${s.unchanged + s.improved} | ${s.resolved} | ${s.accepted} | ${s.failed_sizes} |`)
   if (!base) L.push('\n비교 기준이 없어 모든 결함을 "—"(상태 없음)로 보고한다.')
+  if (m.observed_ui_changes !== undefined) L.push('', `자동으로 관측한 표시 요소와 스타일 변경 ${m.observed_ui_changes}건. [요소별 변경 기록](ui-changes.json)`)
   L.push('')
   L.push(`## 결함 표`)
   L.push('')
