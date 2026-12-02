@@ -7,12 +7,14 @@ const { promisify } = require('node:util')
 const { RUNS, STATE, readJSON, writeJSON, loadConfig } = require('../core/util')
 const figma = require('../design/figma-mcp')
 const { routePath, dynamic, hash } = require('../targets/discover')
+const isolation = require('../targets/isolated-build')
 
 const exec = promisify(execFile)
 const modes = ['inspect', 'model', 'hybrid']
 const MAX_FRAMES = 20
 const authentication = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential']
-const cleanEnv = () => Object.fromEntries(['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'DQA_CHROME', 'DQA_DESIGNS_DIR', 'DQA_SCREEN_STATE_DIR']
+const cleanEnv = () => Object.fromEntries(['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'DQA_CHROME', 'DQA_DESIGNS_DIR', 'DQA_SCREEN_STATE_DIR',
+  'DQA_HOSTED', 'DQA_BUILD_IMAGE', 'DOCKER_HOST', 'DOCKER_CONTEXT']
   .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]))
 
 async function command (program, args, options = {}) {
@@ -146,6 +148,7 @@ function checkoutPath (id) {
 
 function start (input) {
   const repo = githubLink(input.github_url)
+  if (isolation.hosted()) require('../server/hosted').assertRepository(repo.repo)
   const design = figma.designLink(input.figma_url)
   const mode = input.mode ?? 'model'
   if (!modes.includes(mode)) throw Error('검사 방식이 올바르지 않습니다.')
@@ -155,6 +158,7 @@ function start (input) {
   const file = path.join(dir, 'linked-review.json')
   writeJSON(file, {
     run_id: id, state: 'queued', mode, github_url: repo.url, figma_url: design.url,
+    ...(isolation.hosted() && { hosted: true }),
     started_at: new Date().toISOString(),
     app_dir: input.app_dir || '', mappings: input.mappings || {}, publish: input.publish === true
   })
@@ -237,6 +241,10 @@ async function run (id, services = {}) {
     const clone = checkoutPath(id)
     fs.mkdirSync(path.dirname(clone), { recursive: true })
     const sha = await (services.clone || cloneRepository)(repository, clone)
+    if (isolation.hosted()) {
+      require('../server/hosted').assertRepository(repository.repo)
+      isolation.checkTree(clone, undefined, true)
+    }
     const app = appFolder(fs.realpathSync(clone), job.app_dir)
     const info = require('../server/local-selection').inspect(app, cfg)
     const { pairs, missing } = matchScreens(inventory.frames, info.screens, job.mappings)
@@ -248,7 +256,7 @@ async function run (id, services = {}) {
     if (!pairs.length) return job
     const images = await (services.snapshotFrames || figma.snapshotFrames)(pairs.map(row => row.frame), path.join(dir, 'designs'))
     const target = require('../targets/local').detectProject(app)
-    if (target.kind !== 'static' && !fs.existsSync(path.join(app, 'node_modules'))) {
+    if (!isolation.hosted() && target.kind !== 'static' && !fs.existsSync(path.join(app, 'node_modules'))) {
       if (target.lock !== 'package-lock.json') throw Error('자동 설치에는 프런트 폴더의 npm package-lock.json이 필요합니다.')
       await (services.install || command)('npm', ['ci', '--no-audit', '--no-fund'], {
         cwd: app, env: cleanEnv(), timeout: 900000

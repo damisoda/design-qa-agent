@@ -655,6 +655,7 @@ $('#lightbox').onclick = () => { $('#lightbox').hidden = true }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#lightbox').hidden = true })
 window.addEventListener('hashchange', () => { if (location.hash !== '#/new') NS = null; route() })
 ;(async () => {
+  if (document.body.hasAttribute('data-hosted')) return DqaLinkedReview.mount($('#app'), api, esc)
   OPT = await api('/api/options')
   await route()
   DOC = await api('/api/doctor').catch(() => null)

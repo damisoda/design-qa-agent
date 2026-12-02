@@ -407,6 +407,19 @@ async function waitWebResult (body, cfg) {
 async function handle (req, res, cfg) {
   const u = new URL(req.url, 'http://127.0.0.1')
   const p = u.pathname
+  const hosted = require('../targets/isolated-build').hosted()
+  if (hosted) {
+    const gate = require('./hosted')
+    if (!gate.authorized(req)) {
+      res.setHeader('WWW-Authenticate', 'Basic realm="DQA", charset="UTF-8"')
+      return send(res, 401, { ok: false, error: '배포 서비스 계정으로 로그인해 주세요.' })
+    }
+    if (!gate.allowed(req.method, u)) return send(res, 404, { ok: false, error: '배포 환경에서 사용할 수 없는 경로입니다.' })
+    if (p === '/') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+      return res.end(fs.readFileSync(path.join(UI, 'index.html'), 'utf8').replace('<body>', '<body data-hosted>'))
+    }
+  }
   if (['/api/designs', '/api/figma/plugin'].includes(p) && (req.method === 'POST' || req.method === 'OPTIONS')) figmaCors(req, res) // 플러그인은 보내기만 한다. 목록 읽기는 열지 않는다
   if (req.method === 'OPTIONS') { if (['/api/designs', '/api/figma/plugin'].includes(p) && req.headers.origin === 'null') { res.writeHead(204); return res.end() } return send(res, 403, { ok: false }) }
   if (req.method === 'GET') {
@@ -426,15 +439,16 @@ async function handle (req, res, cfg) {
       const [, id] = reportRoute
       const dir = safeRunDir(id)
       const running = current?.id === id || webJob?.id === id
-      const standalone = u.searchParams.get('download') === '1'
+      const download = u.searchParams.get('download') === '1'
+      const standalone = download || hosted
       const report = require('./final-report')
       if (!dir) return send(res, 404, { error: '검사 기록을 찾지 못했습니다.' })
-      if (standalone && report.history(dir, { running })?.state === 'running') return send(res, 409, { error: '검사가 끝나면 최종 보고서를 받을 수 있습니다.' })
+      if (download && report.history(dir, { running })?.state === 'running') return send(res, 409, { error: '검사가 끝나면 최종 보고서를 받을 수 있습니다.' })
       const html = report.render(dir, { standalone, running })
       if (!html) return send(res, 404, { error: '검사 기록을 찾지 못했습니다.' })
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
-        ...(standalone && { 'Content-Disposition': `attachment; filename="dqa-${id}-report.html"` })
+        ...(download && { 'Content-Disposition': `attachment; filename="dqa-${id}-report.html"` })
       })
       return res.end(html)
     }
@@ -552,6 +566,7 @@ async function handle (req, res, cfg) {
         return send(res, 200, { url: result.url, files: result.files.length, frames: result.frames.length, source: result.source, exported_at: result.exported_at })
       }
       if (p === '/api/linked-review/github') {
+        if (hosted) require('./hosted').assertRepository(require('../workflow/linked-review').githubLink(body.url).repo)
         return send(res, 200, await require('../workflow/linked-review').githubStatus(body.url))
       }
       if (p === '/api/linked-review/start') return send(res, 202, require('../workflow/linked-review').start(body))
@@ -631,6 +646,12 @@ async function handle (req, res, cfg) {
 }
 
 async function serve (args, cfg) {
+  if (args.hosted) process.env.DQA_HOSTED = '1'
+  const isolation = require('../targets/isolated-build')
+  if (isolation.hosted()) {
+    require('./hosted').validate()
+    try { await isolation.preflight() } catch (error) { throw Error('Docker를 시작하고 DQA 빌드 이미지를 준비해 주세요.', { cause: error }) }
+  }
   const port = Number(args.port || cfg.serve.port)
   const server = http.createServer((req, res) => { handle(req, res, cfg).catch((e) => send(res, 500, { ok: false, error: e.message })) })
   await new Promise((resolve, reject) => { server.on('error', reject); server.listen(port, '127.0.0.1', resolve) })

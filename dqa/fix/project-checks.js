@@ -2,6 +2,7 @@ const path = require('node:path')
 const { execFile } = require('node:child_process')
 const { promisify } = require('node:util')
 const { readJSON } = require('../core/util')
+const isolation = require('../targets/isolated-build')
 
 const exec = promisify(execFile)
 
@@ -21,6 +22,11 @@ async function verifyProjectScripts (appDir, scripts, timeout = 60000) {
   const results = []
   for (const name of scripts) {
     const start = Date.now()
+    if (isolation.hosted()) {
+      results.push({ name, ...await isolation.isolatedBuild(appDir, {}, null, timeout, name) })
+      if (!results.at(-1).ok) break
+      continue
+    }
     try {
       // An explicit npm run still runs the named script with lifecycle hooks disabled.
       await exec('npm', ['--ignore-scripts', 'run', name], { cwd: appDir, timeout, maxBuffer: 512 * 1024 })

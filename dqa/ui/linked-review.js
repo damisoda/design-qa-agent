@@ -30,7 +30,7 @@ const DqaLinkedReview = (() => {
       <main class="linked-review">
         <div class="linked-heading">
           <div><h1>Figma와 GitHub 연결</h1><p>시안과 구현을 비교하고, 로컬 AI가 만든 수정안을 같은 화면에서 다시 검사합니다.</p></div>
-          <a class="btn" href="#/new">로컬 폴더로 검사</a>
+          ${document.body.hasAttribute('data-hosted') ? '' : '<a class="btn" href="#/new">로컬 폴더로 검사</a>'}
         </div>
         <section class="linked-sources" aria-label="프로젝트 연결">
           ${providers.map(([key, name, label, placeholder]) => `

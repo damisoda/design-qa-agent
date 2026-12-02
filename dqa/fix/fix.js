@@ -238,7 +238,8 @@ async function fillClasses (browser, srcRoot, targets, sizes) {
 function makeScratch (srcRoot, dir, cfg) {
   assertAllowedPath(srcRoot, cfg); assertAllowedPath(dir, cfg)
   fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(path.dirname(dir), { recursive: true })
-  execFileSync('cp', ['-c', '-R', srcRoot, dir], { timeout: 180000 })
+  if (require('../targets/isolated-build').hosted()) fs.cpSync(srcRoot, dir, { recursive: true, verbatimSymlinks: true })
+  else execFileSync('cp', ['-c', '-R', srcRoot, dir], { timeout: 180000 })
   const g = path.join(dir, '.git'); if (fs.existsSync(g) && fs.statSync(g).isFile()) fs.rmSync(g) // worktree 연결 파일은 지운다(사본에서 git이 원본을 건드리지 않게)
 }
 
@@ -254,6 +255,8 @@ function build (appDir, repoCfg, outDir, timeoutMs) {
     fs.symlinkSync('.', path.join(appDir, outDir)) // 사본 폴더 자체를 띄운다
     return Promise.resolve({ ok: fs.existsSync(path.join(appDir, 'index.html')), ms: 0, log: '' })
   }
+  const isolation = require('../targets/isolated-build')
+  if (isolation.hosted()) return isolation.isolatedBuild(appDir, repoCfg, path.join(appDir, outDir), timeoutMs)
   const hasOut = repoCfg.build_args.includes('{out}')
   const args = hasOut ? repoCfg.build_args.map((a) => (a === '{out}' ? outDir : a)) : repoCfg.name === 'local' ? repoCfg.build_args : [...repoCfg.build_args, '--output-dir', outDir]
   return new Promise((resolve) => {

@@ -13,12 +13,17 @@ const TYPES = {
 function serveDist (root) {
   root = path.resolve(root)
   if (!fs.existsSync(path.join(root, 'index.html'))) return Promise.reject(new Error(`빌드 폴더에 index.html이 없다: ${root}`))
+  root = fs.realpathSync(root)
   const server = http.createServer((req, res) => {
     let url
     try { url = decodeURIComponent((req.url || '/').split('?')[0]) } catch (e) { res.writeHead(400); return res.end() }
     let file = path.join(root, url)
-    if (!file.startsWith(root)) { res.writeHead(403); return res.end() }
+    if (file !== root && !file.startsWith(root + path.sep)) { res.writeHead(403); return res.end() }
     try { if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(root, 'index.html') } catch (e) { file = path.join(root, 'index.html') }
+    try {
+      file = fs.realpathSync(file)
+      if (!file.startsWith(root + path.sep) || !fs.statSync(file).isFile()) { res.writeHead(403); return res.end() }
+    } catch { res.writeHead(404); return res.end() }
     const stream = fs.createReadStream(file)
     stream.on('error', () => { if (!res.headersSent) res.writeHead(404); res.end() })
     stream.on('open', () => { res.writeHead(200, { 'Content-Type': TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream' }); stream.pipe(res) })
