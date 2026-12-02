@@ -41,3 +41,22 @@ test('composite vector artwork exports as one image instead of matching vector f
  const ctx=vm.createContext({figma,__html__:''});vm.runInContext(fs.readFileSync(path.resolve(__dirname,'../../figma-plugin/code.js'),'utf8'),ctx)
  const out=await ctx.exportFrame(frame);assert.equal(out.spec.nodes[0].type,'IMAGE');assert.equal(out.spec.nodes[0].children,undefined)
 })
+
+test('page inventory includes visible screens in sections and excludes nested frames and components', () => {
+  const frame = (id, props = {}) => ({ id, name: id, type: 'FRAME', width: 375, height: 812, ...props })
+  const children = [
+    frame('screen', { children: [frame('card')] }),
+    { type: 'SECTION', children: [frame('screen-in-section'), frame('hidden', { visible: false })] },
+    { type: 'COMPONENT', children: [frame('internal')] }
+  ]
+  const messages = []
+  const figma = {
+    showUI: () => {}, currentPage: { id: '1:2', name: 'Store', children, selection: [] }, root: { name: 'File' },
+    on: () => {}, ui: { postMessage: message => messages.push(message) }
+  }
+  const source = fs.readFileSync(path.resolve(__dirname, '../../figma-plugin/code.js'), 'utf8')
+  vm.runInNewContext(source, { figma, __html__: '' })
+  assert.deepEqual(Array.from(messages[0].page_frames, item => item.id), ['screen', 'screen-in-section'])
+  assert.equal(messages[0].page_id, '1:2')
+  assert.equal(messages[0].page_frame_count, 2)
+})

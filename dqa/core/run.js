@@ -51,6 +51,7 @@ function confidence (d) {
 }
 
 async function check (args, cfg) {
+  if (args.explore) cfg = { ...cfg, explore_forms: true }
   const recipeIds = String(args.recipe || '').split(',').filter(Boolean)
   require('../server/local-selection').validateCheckScope(recipeIds, args)
   if (!recipeIds.length && !args.repo && !args.local) throw new Error('--recipe가 필요하다(dqa recipe list)')
@@ -76,9 +77,13 @@ async function check (args, cfg) {
     recipes: recipes.map((r) => ({ id: r.id, title: r.title, version: r.version || 1 })),
     llm: { mode: args.llm || 'auto' }, stages: {}, failures: [], status: 'running'
   }
+  if (cfg.explore_forms) m.exploration = { forms: true }
   writeJSON(run.file('recipe-snapshot.json'), recipes)
   if (t.build) m.build = t.build
-  if (t.local) m.local = t.local
+  if (t.local) {
+    m.local = t.local
+    if (cfg.fix.verification_scripts?.length) m.local.verification_scripts = cfg.fix.verification_scripts
+  }
   // 시안(Figma 내보내기 design.json·design.png)이 있으면 실행 폴더에 붙인다. 검토 화면의 비교 기준이 된다
   m.design = require('./design').resolveDesign(args, t, recipes, run, cfg)
   progress.state.design = m.design
@@ -93,9 +98,10 @@ async function check (args, cfg) {
     catch (e) { progress.stage(name, 'failed', e.message); throw e }
     finally { m.stages[name] = Math.round((Date.now() - t0) / 100) / 10; save() }
   }
-  const browser = await launch()
+  let browser
   let defects = []; let resolved = []; let codeFindings = []
   try {
+    browser = await launch()
     const sizesBy = new Map(recipes.map((r) => [r.id, parseSizes(args.widths || t.widths, r, cfg, args.safe)]))
     m.sizes = [...new Map([...sizesBy.values()].flat().map((s) => [s.join('x'), s])).values()]
     m.recipe_sizes = Object.fromEntries(sizesBy)
@@ -115,7 +121,7 @@ async function check (args, cfg) {
           const rr = { ...r, start: tg.start && tg.start !== '/' ? { path: tg.start } : r.start }
           // --scroll none: 첫 화면 한 장만 잰다(기준선 B1용)
           if (args.scroll === 'none') rr.scan = { ...(rr.scan || {}), scroll: 'none' }
-          const res = await sweep(browser, { origin: tg.origin, recipe: rr, sizes: sizesBy.get(r.id), side, run, cfg })
+          const res = await sweep(browser, { origin: tg.origin, recipe: rr, sizes: sizesBy.get(r.id), side, run, cfg: { ...cfg, observe_ui: !!t.base } })
           for (const x of res.filter((x) => !x.ok)) m.failures.push({ side, screen: r.id, size: `${x.w}x${x.h}`, error: x.error, fail_shot: x.fail_shot || null })
           measured[side].push({ recipe: r, res, ref: tg.ref })
         }
@@ -123,6 +129,9 @@ async function check (args, cfg) {
     })
     // 시안 비교: 시안이 있는 화면은 시안 프레임 크기로 한 번 더 열어 값(색·글자·간격·정렬·크기 방식·문구)을 비교한다
     const designDs = { base: [], head: [] }
+    if (m.exploration) m.exploration.screens = measured.head.flatMap(entry => entry.res.filter(row => row.exploration).map(row => ({
+      screen: row.screen, size: `${row.w}x${row.h}`, candidates: row.exploration.candidates, action: row.exploration.action
+    })))
     if (m.design && !args['no-design']) {
       await stage('design', async () => {
         const { designPass } = require('../design/pass')
@@ -238,6 +247,11 @@ async function check (args, cfg) {
       idx[`${r.w}x${r.h}`] = (r.steps || []).map((s) => ({ y: s.y, shot: s.shot || null, marked: s.marked || null }))
     }
     writeJSON(run.file('shots.json'), shotIndex)
+    if (t.base) {
+      const changes = require('../diff/observed-ui').compareUI(measured.base, measured.head)
+      writeJSON(run.file('ui-changes.json'), changes)
+      m.observed_ui_changes = changes.length
+    }
     m.blocked_total = [...measured.base, ...measured.head].flatMap((x) => x.res).reduce((a, r) => a + (r.blocked ? r.blocked.length : 0), 0)
     m.writes_total = [...measured.base, ...measured.head].flatMap((x) => x.res).reduce((a, r) => a + (r.writes || []).length, 0)
     fs.writeFileSync(run.file('write_requests.jsonl'), [...measured.base, ...measured.head].flatMap((x) => x.res).flatMap((r) => (r.writes || []).map((q) => JSON.stringify({ side: r.side, screen: r.screen, size: `${r.w}x${r.h}`, ...q }))).join('\n'))
@@ -336,8 +350,8 @@ async function check (args, cfg) {
     m.error = e.message
     run.event('error', e.message)
   } finally {
-    await browser.close().catch(() => {})
-    t.head.close(); if (t.base) t.base.close()
+    await browser?.close().catch(() => {})
+    await Promise.all([t.head.close(), t.base?.close()])
   }
 
   const live = defects.filter((d) => !d.accepted)

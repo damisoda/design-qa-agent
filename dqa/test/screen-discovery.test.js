@@ -90,3 +90,25 @@ test('Expo Router uses app screen conventions only when expo-router is declared'
  assert.deepEqual(paths(dir),['/','/booking/[id]'])
  assert.equal(inspect(dir,{}).kind,'expo')
 })
+
+test('MCP setup discovers available pairs and creates a reusable profile outside the frontend', () => {
+  const { options, profileFor } = require('../workflow/mcp-setup')
+  const { profileConfig } = require('../workflow/local-repair')
+  const png = Buffer.from('png fixture').toString('base64')
+  const imported = library.save({ name: 'mcp-frame', spec: { frame: { id: '10:1', name: 'Home', width: 375, height: 812 }, nodes: [] }, pngB64: png }).name
+  const local = project('mcp-site', { 'index.html': '<title>MCP Home</title>' })
+  const result = options(local, { profiles: {}, ollama: {}, fix: {}, default_profile: '375x812' })
+  assert.deepEqual(result.screens.map(screen => screen.path), ['/'])
+  assert.deepEqual(result.designs.map(frame => frame.id), [imported])
+  const config = { profiles: {}, ollama: {}, fix: {}, default_profile: '375x812' }
+  const input = { local, model: 'qwen3.5:4b', screens: [{ path: '/', design: imported }] }
+  assert.throws(() => profileFor({ ...input, screens: [{ path: '/items/:id', design: imported }] }, config), /실제로 열 수 있는 경로/)
+  assert.throws(() => profileFor({ ...input, screens: [{ path: '/', design }] }, config), /시안 목록/)
+  const profile = profileFor(input, config)
+  config.profiles.mobile5 = [[375, 812]]
+  const file = path.join(tmp, 'mcp-profile.json')
+  fs.writeFileSync(file, JSON.stringify(profile))
+  assert.deepEqual(profileConfig(file, config).recipes.map(recipe => recipe.start.path), ['/'])
+  assert.deepEqual(fs.readdirSync(local), ['index.html'])
+  assert.equal(profile.frame_ids[profile.recipes[0]], '10:1')
+})

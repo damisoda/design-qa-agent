@@ -1,13 +1,16 @@
 // 시안(design.json)과 구현(dqaDesignDom 추출)의 값 비교.
 // 1) 짝짓기: 시안 글자 노드 ↔ 같은 내용의 DOM 글자(가까운 것부터), 내용이 조금 다르면 문구 다름. 상자는 겹침 비율과 안의 글자로 짝짓는다.
 // 2) 값 비교: 글자 스타일(D3), 색(D2), 모서리·테두리(D5), 이웃과의 간격(L2), 같은 줄·열 정렬(L1), Fill·고정 폭(F1), 문구(T1), 빠진 글자(M1).
-// 위치는 전역 어긋남(상태 표시줄 등)을 빼고, 이웃 요소와의 상대 관계로만 본다(한 군데 간격 차이가 아래 전부로 번지지 않게).
+// 일반 위치는 이웃과의 상대 관계로 본다. 같은 크기에서 이름이 확인된 버튼은 시안의 화면 좌표도 비교한다.
 const { sha1 } = require('../core/util')
 
 const RULE_NAME = { T1: '문구 다름', M1: '시안 글자 없음', M2: '시안 그림 없음', D2: '색 다름', D3: '글자 스타일 다름', D5: '모서리·테두리 다름', L1: '정렬 어긋남', L2: '간격 다름', F1: '크기 방식 다름', G1: '글자 기호 아이콘' }
 const SEVERITY = { T1: '높음', M1: '높음', M2: '중간', D2: '중간', D3: '중간', D5: '낮음', L1: '중간', L2: '중간', F1: '중간', G1: '중간' }
 const TOL = { color: 10, fontSize: 1, weight: 100, lineHeight: 2, letter: 0.5, radius: 2, gap: 3, align: 3, size: 4, grow: 10, pin: 8, fuzzy: 0.6 }
 const SKIP_NAME = /^(status ?bar|statusbar|home ?indicator|상태 ?표시줄|홈 ?인디케이터)$/i
+const BUTTON_NAME = /\b(button|cta|pressable|call[\s-]+to[\s-]+action)\b|버튼/i
+const ACTION_COMPONENT_NAME = /^action\s*\//i
+const BUTTON_POSITION_TOLERANCE = 16
 
 const norm = (s) => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim()
 // 글꼴 이름의 굵기 낱말(42dotSans-SemiBold → 600)과, 굵기를 뗀 글꼴 이름이 같은지(42dot Sans ≈ Dot42-Bold)
@@ -64,7 +67,7 @@ function pickBox (dn, t) {
 
 function * compareSteps (spec, dom, alt, opt = {}, tall = null) {
   const nodes = flatten(spec)
-  const issues = []; const unmeasured = []
+  const issues = []; const unmeasured = []; const buttonPositions = []
   const add = (rule, metric, value, threshold, text, unit, extra) => issues.push({ rule, metric, value: R(value * 10) / 10, threshold, text, dom: unit.t ? pick(unit.t, unit.b) : null, design: { id: unit.n.id, name: unit.n.name, type: unit.n.type, box: { x: unit.n.x, y: unit.n.y, w: unit.n.w, h: unit.n.h }, text: unit.n.text ? unit.n.text.content : null }, ...(extra || {}) })
   const pick = (t, b) => ({ i: t.i, tag: t.tag, cls: t.cls, pcls: t.pcls, label: t.label, path: t.path, representation: t.representation || null, components: t.components || [], box: b || t.box })
   const tokenOf = (hex) => { if (!hex) return null; const k = Object.keys(spec.tokens || {}).find((k) => String(spec.tokens[k]).toUpperCase() === String(hex).toUpperCase()); return k || null }
@@ -148,6 +151,38 @@ function * compareSteps (spec, dom, alt, opt = {}, tall = null) {
   // 채움이 있으면 작은 점(범례 점 6px)까지, 테두리·모서리만 있으면 12px부터
   const paints = n => n.fill && (n.fill.opacity ?? 1) * (n.opacity ?? 1) > 0.01
   const descendantOf = (n, p) => { for(let i=n.parent; i!==null && i!==undefined; i=nodes[i].parent) if(i===p.idx)return true; return false }
+  const [designWidth, designHeight] = String(spec.base || `${spec.frame?.width}x${spec.frame?.height}`).split('x').map(Number)
+  if (designWidth === (dom.vw_used ?? dom.vw) && designHeight === (dom.vh_used ?? dom.vh)) {
+    const actions = []
+    for (const n of nodes) {
+      if (n.type !== 'FRAME' || n.w < 24 || n.h < 24 || n.h > 120) continue
+      const name = String(n.name || '').trim().replace(/_/g, ' ')
+      const named = BUTTON_NAME.test(name) || ACTION_COMPONENT_NAME.test(name)
+      if (!named && !n.reactions?.some(r => r.trigger === 'ON_CLICK' || r.trigger === 'ON_TAP')) continue
+      const labels = new Set()
+      for (const text of dTexts) {
+        // A Figma label can be a sibling of its button and wider than the painted surface.
+        if (!descendantOf(text, n) && text.parent !== n.parent) continue
+        const [x, y] = center(dbox(text))
+        if (x > n.x && x < n.x + n.w && y > n.y && y < n.y + n.h) labels.add(norm(text.text.content))
+      }
+      if (labels.size === 1) actions.push({ n, label: [...labels][0] })
+    }
+    for (const { n, label } of actions) {
+      const buttons = (dom.boxes || []).filter(b => b.button && (norm(b.buttonText) === label || norm(b.label) === label))
+      if (buttons.length !== 1 || actions.some(a => a.n !== n && a.label === label)) {
+        unmeasured.push({ node: n.id, property: 'viewport-top', reason: '시안과 구현에서 같은 이름의 버튼을 하나씩 찾지 못했습니다' })
+        continue
+      }
+      const [button] = buttons
+      const y = button.viewportTop ?? button.box.top
+      const delta = Math.abs(y - n.y)
+      buttonPositions.push({ node: n.id, label, expected: n.y, observed: y, error: delta })
+      if (delta > BUTTON_POSITION_TOLERANCE) add('L1', 'button_top_diff', delta, BUTTON_POSITION_TOLERANCE,
+        `버튼 “${label}”의 상단은 시안에서 ${R(n.y)}px, 구현에서 ${R(y)}px에 있습니다`,
+        { n, t: button, b: button.box }, { prop: 'viewport-top', design_value: R(n.y), impl_value: R(y) })
+    }
+  }
   // A full-size, later opaque surface hides its ancestor/template paint. Keep an
   // explicit exclusion record rather than comparing both surfaces with one DOM box.
   const covered = new Set(nodes.filter(n => paints(n) && nodes.some(o => o!==n && !o.text && paints(o) &&
@@ -378,7 +413,7 @@ function * compareSteps (spec, dom, alt, opt = {}, tall = null) {
   // 폭·제약·정렬까지 끝난 뒤 모든 실제 짝과 최종 근거를 공개한다.
   let ordinal = 0
   for (const u of units) yield record('design-final', ++ordinal, units.length, u, 'checked')
-  return { issues, unmeasured, matched: units.filter((u) => u.n.text && !u.boxOnly).length, matched_boxes: units.filter((u) => u.boxOnly).length, design_texts: dTexts.length, offset: { x: R(ox), y: R(oy) } }
+  return { issues, unmeasured, button_positions: buttonPositions, matched: units.filter((u) => u.n.text && !u.boxOnly).length, matched_boxes: units.filter((u) => u.boxOnly).length, design_texts: dTexts.length, offset: { x: R(ox), y: R(oy) } }
 }
 const inside = (a, b) => a.left >= b.left - 1 && a.top >= b.top - 1 && a.right <= b.right + 1 && a.bottom <= b.bottom + 1
 

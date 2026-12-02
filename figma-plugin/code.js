@@ -121,7 +121,14 @@ async function exportFrame (frame) {
 }
 
 function sendSelection () {
-  figma.ui.postMessage({ type: 'selection', frames: frames().map((f) => ({ id: f.id, name: f.name, w: R(f.width), h: R(f.height) })), file: figma.root.name, page: figma.currentPage.name })
+  const page = figma.currentPage
+  const describe = ({ id, name, width, height }) => ({ id, name, w: R(width), h: R(height) })
+  const screens = nodes => nodes.flatMap(n => n.visible === false ? [] : n.type === 'FRAME' ? [n] : n.type === 'SECTION' ? screens(n.children) : [])
+  const pageFrames = screens(page.children || [])
+  figma.ui.postMessage({
+    type: 'selection', frames: frames().map(describe), file: figma.root.name, page: page.name, page_id: page.id,
+    page_frames: pageFrames.slice(0, 100).map(describe), page_frame_count: pageFrames.length
+  })
 }
 
 figma.on('selectionchange', sendSelection)

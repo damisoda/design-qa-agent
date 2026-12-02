@@ -80,3 +80,53 @@ test('Figma connection distinguishes launch request, plugin connection and selec
   assert.match(ui.connectionMessage(st,[{frames:[{id:'2:23'}]}],true),/아래 이름을 확인/)
   assert.equal(ui.connectionMessage({figmaSelecting:false},[],true),'')
 })
+
+test('project-wide refresh exports every mapped frame independent of selection and surfaces unmapped screens', () => {
+  const connection = createFigmaConnection(async () => {})
+  const first = { id: '5:1', name: 'Catalog', w: 375, h: 812 }
+  const second = { id: '5:2', name: 'Checkout', w: 375, h: 812 }
+  const extra = { id: '5:3', name: 'Settings', w: 375, h: 812 }
+  const client = {
+    client_id: 'new-client', file: 'Design', page: 'Store', page_id: '1:1',
+    frames: [], page_frames: [first, second, extra], page_frame_count: 3
+  }
+  const specs = [first, second].map(frame => ({
+    file: client.file, page: client.page, page_id: client.page_id, frame,
+    figma: { client_id: 'previous-client', file_key: 'Sample123' }
+  }))
+  connection.poll(client)
+  assert.throws(() => connection.refreshBatch(specs), /현재 페이지/)
+  const request = connection.refreshBatch(specs, true)
+  assert.deepEqual(request.scope, {
+    connected_frames: 2, page_inventory_complete: true, unmapped: [{ id: extra.id, name: extra.name }]
+  })
+  const command = connection.poll(client).command
+  assert.deepEqual(command.frame_ids, [first.id, second.id])
+  assert.throws(() => connection.importSelection({ client_id: client.client_id, all: true }), /진행 중/)
+  const body = { client_id: client.client_id, request_id: command.id, session_id: request.session.id }
+  const items = specs.map(spec => ({ spec, png: 'AA==' }))
+  assert.throws(() => connection.decorateItems(body, items.slice(0, 1)), /전체/)
+  assert.throws(() => connection.decorateItems(body, [items[0], items[0]]), /전체/)
+  assert.throws(() => connection.decorateItems(body, [items[0], { ...items[1], spec: { ...specs[1], page_id: '2:2' } }]), /페이지/)
+  const decorated = connection.decorateItems(body, items)
+  assert.ok(decorated.every(item => item.batch && item.name.startsWith('batch-')))
+  assert.equal(new Set(decorated.map(item => item.name)).size, 2)
+  connection.imported(body, decorated.map(item => ({ name: item.name, frame_id: item.spec.frame.id })))
+  assert.equal(connection.snapshot().session.state, 'ready')
+  assert.equal(connection.refreshBatch(specs).session.state, 'exporting')
+})
+
+test('whole-page registration works without a selected frame and preserves the plugin origin', () => {
+  const connection = createFigmaConnection(async () => {})
+  const frame = { id: '5:1', name: 'Catalog', w: 375, h: 812 }
+  const client = { client_id: 'page-client', file: 'Design', page: 'Store', page_id: '1:1', frames: [], page_frames: [frame], page_frame_count: 1 }
+  connection.poll(client)
+  const { session } = connection.importSelection({ client_id: client.client_id, all: true })
+  const command = connection.poll(client).command
+  assert.deepEqual(command.frame_ids, [frame.id])
+  const body = { client_id: client.client_id, session_id: session.id, request_id: command.id }
+  const item = { png: 'AA==', spec: { frame, file: client.file, page_id: client.page_id } }
+  const [saved] = connection.decorateItems(body, [item])
+  assert.equal(saved.spec.figma.client_id, client.client_id)
+  assert.equal(saved.batch, false)
+})

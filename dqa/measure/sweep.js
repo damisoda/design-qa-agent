@@ -6,6 +6,7 @@ const { enterScreen, dumpVisible } = require('../recipes/runner')
 const { dqaScan, dqaFindScroller, dqaScrollTo, dqaOutline } = require('./inpage')
 const { bandClusters } = require('./cluster')
 const { pool, writeJSON } = require('../core/util')
+const { formInventory, probeForm } = require('../interact/form-states')
 
 const unionBox = (boxes) => ({ left: Math.min(...boxes.map((b) => b.left)), top: Math.min(...boxes.map((b) => b.top)), right: Math.max(...boxes.map((b) => b.right)), bottom: Math.max(...boxes.map((b) => b.bottom)) })
 
@@ -14,7 +15,7 @@ async function measureOne (browser, { origin, recipe, width, height, safe, side,
   const stubbed = []; const writes = []
   const res = { side, screen: recipe.id, w: width, h: height, ok: false }
   const t0 = Date.now()
-  const ctx = await newContext(browser, { origin, width, height, allowHosts: recipe.allow_hosts, blocked, stubs: recipe._stubs, stubbed, writes })
+  const ctx = await newContext(browser, { origin, width, height, clock: recipe.clock, allowHosts: recipe.allow_hosts, blocked, stubs: recipe._stubs, stubbed, writes })
   const page = await ctx.newPage()
   // 안전영역(노치·홈 인디케이터) 흉내: env(safe-area-inset-*)를 기기처럼 준다
   if (safe) { const s = await ctx.newCDPSession(page); await s.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: safe[0], bottom: safe[1], left: 0, right: 0 } }); res.safe = { top: safe[0], bottom: safe[1] } }
@@ -33,12 +34,14 @@ async function measureOne (browser, { origin, recipe, width, height, safe, side,
       if (side !== 'verify') run.live?.task(`${side}/${recipe.id}/${width}x${height}`,  { status: 'running', waiting: '글꼴과 화면이 안정되기를 기다리고 있습니다' })
       res.fonts = await fonts(page)
       const scan = recipe.scan || {}
+      const inventory = cfg.explore_forms && scan.forms !== false ? await page.evaluate(formInventory) : null
       const sc = scan.scroll === 'none' ? { kind: 'none', max: 0 } : await page.evaluate(dqaFindScroller, scan.root || null)
       const stepPx = Math.max(100, Math.round((sc.clientHeight || height) * cfg.scroll.step_ratio))
       const ys = [0]
       while (ys[ys.length - 1] < sc.max && ys.length < cfg.scroll.max_steps) ys.push(Math.min(sc.max, ys[ys.length - 1] + stepPx))
       res.scroll = { kind: sc.kind, max: sc.max || 0, steps: ys.length, truncated: ys[ys.length - 1] < (sc.max || 0) }
       res.issues = []; res.lines = []; res.steps = []
+      if (cfg.observe_ui && side !== 'verify') res.observed_ui = await page.evaluate(require('../diff/observed-ui').captureUI)
       for (let k = 0; k < ys.length; k++) {
         const y = ys[k]
         const actualY = k === 0 ? 0 : await page.evaluate(dqaScrollTo, y)
@@ -103,6 +106,24 @@ async function measureOne (browser, { origin, recipe, width, height, safe, side,
         if (clean) run.live?.preview({ phase: 'measure', side, screen: recipe.id, title: recipe.title, size: `${width}x${height}`, shot: res.steps.at(-1).marked || clean, label: '요소 상자·스타일 측정 캡처', elements: out.leaves, scroll_step: k + 1 })
       }
       scanContext = null
+      if (inventory) {
+        for (const defect of inventory.measured) {
+          const locator = page.locator(defect.el.path)
+          await locator.scrollIntoViewIfNeeded({ timeout: 1200 }).catch(() => {})
+          const box = await locator.boundingBox({ timeout: 1000 }).catch(() => null)
+          if (box) defect.el.box = { left: box.x, top: box.y, right: box.x + box.width, bottom: box.y + box.height, width: box.width, height: box.height }
+          if (shots) {
+            const shot = path.join('shots', `${tag}_field_${res.issues.length}.png`)
+            fs.mkdirSync(path.dirname(run.file(shot)), { recursive: true })
+            defect.shot = await page.screenshot({ path: run.file(shot) }).then(() => shot, () => null)
+            defect.clean = defect.shot
+          }
+          res.issues.push(defect)
+        }
+        const exploration = await probeForm(page, inventory, { run, tag, shots })
+        res.exploration = exploration.result
+        res.issues.push(...exploration.issues)
+      }
       res.ok = true
     })()
     let timer

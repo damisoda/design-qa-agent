@@ -60,6 +60,7 @@ async function checks (cfg) {
 }
 
 async function doctor (args, cfg) {
+  if (args.hosted) return require('./hosted-check').doctorHosted(args, cfg)
   const rows = await checks(cfg)
   if (args.json) { console.log(JSON.stringify(rows, null, 1)); return 0 }
   const w = Math.max(...rows.map((r) => r.name.length))

@@ -3,17 +3,72 @@ const path = require('node:path')
 const fs = require('node:fs')
 const { newContext } = require('../measure/browser')
 const { pool, sha1, writeJSON } = require('../core/util')
-const { configureContext } = require('./runner')
+const { configureContext, enterScreen } = require('./runner')
 
 function observation (expected) {
   if (expected.path) return location.pathname
   const nodes = [...document.querySelectorAll(expected.selector)]
   const visible = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+  if (expected.elements) {
+    const properties = [...new Set(expected.elements.flatMap(item => Object.keys(item.styles || {})))]
+    const rows = nodes.filter(visible).map(el => {
+      const css = getComputedStyle(el)
+      return {
+        tag: el.localName,
+        text: (el.getAttribute('aria-label') || el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim(),
+        styles: Object.fromEntries(properties.map(property => [property, css.getPropertyValue(property).trim()]))
+      }
+    })
+    return expected.candidate_texts ? rows.filter(row => expected.candidate_texts.includes(row.text)) : rows
+  }
   if (expected.count !== undefined) return nodes.filter(visible).length
   const el = nodes[0]
   if (!el || !visible(el)) return null
+  if (expected.above) {
+    const next = document.querySelector(expected.above)
+    return next && visible(next) ? next.getBoundingClientRect().top - el.getBoundingClientRect().bottom : null
+  }
+  if (expected.max_height !== undefined) return el.getBoundingClientRect().height
   if (expected.disabled !== undefined) return el.disabled
   return (el.innerText || '').trim()
+}
+
+function layoutObservation (selector) {
+  const metrics = element => {
+    if (!element) return null
+    const cs = getComputedStyle(element)
+    return {
+      height: Math.round(element.getBoundingClientRect().height),
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+      flexGrow: cs.flexGrow,
+      flexShrink: cs.flexShrink,
+      flexBasis: cs.flexBasis,
+      position: cs.position,
+      overflowY: cs.overflowY
+    }
+  }
+  const element = document.querySelector(selector)
+  return { element: metrics(element), parent: metrics(element?.parentElement) }
+}
+
+function matchesObservation (expected, value) {
+  if (expected.elements) {
+    return Array.isArray(value) && value.length === expected.elements.length &&
+      expected.elements.every((item, index) => {
+        const observed = value[index]
+        return (item.tag === undefined || item.tag === observed.tag) &&
+          (item.text === undefined || item.text === observed.text) &&
+          Object.entries(item.styles || {}).every(([property, style]) => observed.styles[property] === style)
+      })
+  }
+  if (expected.path) return value === expected.path
+  if (expected.count !== undefined) return value === expected.count
+  if (expected.disabled !== undefined) return value === expected.disabled
+  if (expected.text !== undefined) return value === expected.text
+  if (expected.above) return typeof value === 'number' && value >= -1
+  if (expected.max_height !== undefined) return typeof value === 'number' && value <= expected.max_height
+  return typeof value === 'string' && typeof expected.contains === 'string' && value.includes(expected.contains)
 }
 
 async function runJourneys (browser, { origin, recipe, sizes, run, side }) {
@@ -24,7 +79,7 @@ async function runJourneys (browser, { origin, recipe, sizes, run, side }) {
     const size = `${width}x${height}`
     run.event?.('journey', `${side} ${recipe.id} ${size}: ${journey.id} 시작`)
     const stubbed = []
-    const ctx = await newContext(browser, { origin, width, height, stubs: [...(journey.stubs || []), ...(recipe._stubs || [])], stubbed })
+    const ctx = await newContext(browser, { origin, width, height, clock: recipe.clock, stubs: [...(journey.stubs || []), ...(recipe._stubs || [])], stubbed })
     const row = { id: journey.id, screen: recipe.id, size, ok: false, checks: [], assertions: [], failed_step: null, error: null }
     try {
       await configureContext(ctx, recipe, origin)
@@ -37,16 +92,25 @@ async function runJourneys (browser, { origin, recipe, sizes, run, side }) {
         for (const action of journey.steps) {
           current = action
           step++
-          if (action.goto) {
+          if (action.enter_screen === true) {
+            await enterScreen(page, recipe, { origin })
+          } else if (action.goto) {
             const url = new URL(action.goto, origin)
             if (!action.goto.startsWith('/') || url.origin !== origin) throw Error('journey paths must stay inside the app')
             await page.goto(url.href, { waitUntil: 'domcontentloaded' })
-          } else if (action.click) await page.locator(action.click).click()
+          } else if (action.hover) await page.locator(action.hover).hover()
+          else if (action.click) await page.locator(action.click).click()
           else if (action.fill) await page.locator(action.fill).fill(action.value)
+          else if (action.press) await page.locator(action.press).press(action.key)
           else if (action.check) await page.locator(action.check).check()
           else if (action.reload) await page.reload({ waitUntil: 'domcontentloaded' })
           else if (action.expect) {
             const expected = action.expect
+            if (Object.hasOwn(expected, 'elements') &&
+                (typeof expected.selector !== 'string' || !expected.selector.trim() || !Array.isArray(expected.elements) ||
+                  expected.elements.some(item => !item || typeof item !== 'object' || Array.isArray(item)))) {
+              throw Error('요소 검증에는 CSS 선택자와 기대 요소 배열이 필요합니다.')
+            }
             const assertion = { expected, trigger: lastInput }
             row.assertions.push(assertion)
             if (expected.request) {
@@ -60,12 +124,16 @@ async function runJourneys (browser, { origin, recipe, sizes, run, side }) {
               while (true) {
                 const value = await page.evaluate(observation, expected)
                 assertion.observed = value
-                const pass = expected.path ? value === expected.path
-                  : expected.count !== undefined ? value === expected.count
-                    : expected.disabled !== undefined ? value === expected.disabled
-                      : expected.text !== undefined ? value === expected.text : typeof value === 'string' && value.includes(expected.contains)
+                const pass = matchesObservation(expected, value)
                 if (pass) break
-                if (Date.now() >= until) { row.observed = value; throw Error('visible browser state differed from expectation') }
+                if (Date.now() >= until) {
+                  row.observed = value
+                  if (expected.above || expected.max_height !== undefined) {
+                    assertion.layout = await page.evaluate(layoutObservation, expected.selector)
+                    row.layout = assertion.layout
+                  }
+                  throw Error('visible browser state differed from expectation')
+                }
                 await page.waitForTimeout(80)
               }
             }
@@ -102,9 +170,10 @@ function journeyDefects (rows, recipe) {
     const fp = `journey|${row.id}`
     const id = sha1(`${recipe.id}|${fp}`).slice(0, 12)
     const [w, h] = row.size.split('x').map(Number)
-    const selector = row.step?.expect?.selector || row.step?.click || row.step?.fill
+    const selector = row.step?.expect?.selector || row.step?.click || row.step?.fill || row.step?.press
     const trigger = row.trigger ? `직전 브라우저 동작 ${JSON.stringify(row.trigger)}. ` : ''
-    const text = `${row.error}. ${trigger}기대 ${JSON.stringify(row.step)}. 화면 관측 ${JSON.stringify(row.observed ?? null)}.`
+    const layout = row.layout ? ` 화면 요소와 부모 실측 ${JSON.stringify(row.layout)}.` : ''
+    const text = `${row.error}. ${trigger}기대 ${JSON.stringify(row.step)}. 화면 관측 ${JSON.stringify(row.observed ?? null)}.${layout}`
     const record = defects.get(id) || {
       id, kind: 'journey', rule, rule_name: '사용자 흐름 실패', severity: '높음', screen: recipe.id,
       screen_title: recipe.title, labels: [row.id], fps: [fp], max_px: 0,

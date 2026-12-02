@@ -3,6 +3,11 @@ const { sha1 } = require('../core/util')
 
 const RULE_NAME = { R1: '넘침', R2: '잘림', R3: '겹침', R4: '가려짐', R5: '크기별 줄바꿈', R6: '원치 않는 줄바꿈', R7: '화면 틀 이탈', A1: '작은 터치 영역', A2: '낮은 글자 대비', D4: '그림 결함', G1: '글자 기호 아이콘' }
 const SEVERITY = { R1: '높음', R2: '중간', R3: '높음', R4: '높음', R5: '낮음', R6: '중간', R7: '높음', A1: '중간', A2: '중간', D4: '중간', G1: '중간' }
+const FORM_RULES = {
+  F2: { name: '지나치게 큰 한 줄 입력칸', severity: '중간' },
+  F3: { name: '가려진 입력 검증 메시지', severity: '높음' }
+}
+
 
 // 같은 요소·같은 규칙의 이슈를 하나로: 값이 큰 근거를 대표로, 나머지는 보조 근거로 둔다
 function mergeByElement (issues) {
@@ -63,8 +68,8 @@ function buildDefects (results, { screen, side, ref }) {
     const seen = d.widths.map((x) => `${x.w}x${x.h}`)
     const out = {
       id: `${screen.replace(/\//g, '-')}-${d.rule}-${sha1(fps.join('|')).slice(0, 6)}`,
-      rule: d.rule, rule_name: RULE_NAME[d.rule] || d.rule,
-      severity: d.intent === 'ellipsis' ? '사람 확인 필요' : SEVERITY[d.rule] || '중간',
+      rule: d.rule, rule_name: RULE_NAME[d.rule] || FORM_RULES[d.rule]?.name || d.rule,
+      severity: d.intent === 'ellipsis' ? '사람 확인 필요' : SEVERITY[d.rule] || FORM_RULES[d.rule]?.severity || '중간',
       screen, side, ref,
       fps, labels: [...new Set(elements.map((e) => e.label).filter(Boolean))],
       elements: elements.slice(0, 6),

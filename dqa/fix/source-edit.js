@@ -48,7 +48,7 @@ function alignedLines (lines, replacement, start, end, readRanges) {
 }
 
 // The model supplies replacement code and references lines it has seen.
-function lineEdit (action, ctx) {
+function anchoredLines (action, ctx) {
   const { file, start, end, replace } = action
   const text = fs.readFileSync(fileIn(ctx, file), 'utf8')
   const lines = text.split('\n')
@@ -58,8 +58,34 @@ function lineEdit (action, ctx) {
   const old = lines.slice(first - 1, last).join('\n')
   if (old === replace) throw Error('바뀌는 것이 없습니다')
   const edit = rangeEdit(file, text, offset, offset + old.length, replace, action.why || '읽은 줄 범위 수정')
-  if (/\.[jt]sx?$/.test(file)) ast(applyRanges(text, [edit]))
+  return { text, edit }
+}
+
+function lineEdit (action, ctx) {
+  const { text, edit } = anchoredLines(action, ctx)
+  if (/\.[jt]sx?$/.test(edit.file)) ast(applyRanges(text, [edit]))
   return edit
+}
+
+function batchLineEdits (operations, ctx, readByFile) {
+  if (!Array.isArray(operations) || operations.length < 2 || operations.length > 6) throw Error('함께 검증할 수정 범위를 2개 이상 6개 이하로 지정하세요')
+  const files = new Map()
+  const batch = []
+  for (const op of operations) {
+    if (!op || typeof op.file !== 'string' || !/\.(?:[jt]sx?|css|scss|html|vue|svelte)$/.test(op.file)) throw Error('지원하는 프런트 소스만 수정할 수 있습니다')
+    const reads = readByFile.get(op.file)
+    if (!reads?.some(([first, last]) => first <= op.start && last >= op.end)) throw Error(`먼저 수정할 줄 범위를 직접 읽으세요. ${op.file}`)
+    const file = path.relative(fs.realpathSync(ctx.srcRoot), fs.realpathSync(fileIn(ctx, op.file)))
+    const { text, edit } = anchoredLines({ ...op, file }, { ...ctx, readRanges: reads })
+    if (!files.has(file)) files.set(file, { text, edits: [] })
+    files.get(file).edits.push(edit)
+    batch.push(edit)
+  }
+  for (const [file, { text, edits }] of files) {
+    const after = applyRanges(text, edits)
+    if (/\.[jt]sx?$/.test(file)) ast(after)
+  }
+  return batch
 }
 // Resolve currentColor back to source SVG paints and the local transformer config.
 // No application names, labels, PRs or predetermined corrected source are used.
@@ -78,4 +104,4 @@ function svgColorEdits(d,srcRoot){
  if(!edits.length||!targetMatched)return [];ast(applyRanges(text,edits));return [{source:'rule',file:c.file,line:edits[0].line,edits,why:'실제 SVG 색이 currentColor로 치환되지만 사용하는 컴포넌트에 색이 없어 상속값이 달라집니다. 같은 원본 색 자산의 사용처에 시안 색을 전달합니다.'}]
 }
 function uniqueEdits(edits){return [...new Map(edits.map(e=>[JSON.stringify([e.file,e.range||e.line||null,e.find,e.replace]),e])).values()]}
-module.exports={uniqueEdits,ast,visit,hash,applyRanges,structuredEdit,anchoredEdit,lineEdit,svgColorEdits}
+module.exports={uniqueEdits,ast,visit,hash,applyRanges,structuredEdit,anchoredEdit,lineEdit,batchLineEdits,svgColorEdits}

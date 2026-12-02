@@ -8,11 +8,17 @@ const { facts, askJSON, numbersOk } = require('../judge/ollama')
 const ACTION = {
   type: 'object',
   properties: {
-    action: { type: 'string', enum: ['read', 'search', 'replan', 'style', 'rn_style', 'jsx_prop', 'edit_lines', 'edit', 'give_up'] },
+    action: { type: 'string', enum: ['read', 'search', 'replan', 'style', 'rn_style', 'jsx_prop', 'edit_lines', 'edit_batch', 'edit', 'give_up'] },
     file: { type: 'string' }, start: { type: 'integer' }, end: { type: 'integer' },
     selector: { type: 'string' }, property: { type: 'string' }, value: { type: 'string' }, text: { type: 'string' }, scope: { type: 'string' },
     find: { type: 'string' }, replace: { type: 'string' }, why: { type: 'string' },
-    reason: { type: 'string' }
+    reason: { type: 'string' },
+    operations: {
+      type: 'array', minItems: 2, maxItems: 6,
+      items: { type: 'object', properties: {
+        file: { type: 'string' }, start: { type: 'integer' }, end: { type: 'integer' }, replace: { type: 'string' }
+      }, required: ['file', 'start', 'end', 'replace'] }
+    }
   },
   required: ['action']
 }
@@ -23,6 +29,7 @@ const SYSTEM = `너는 디자인 결함을 고치는 코드 에이전트다. 측
 - {"action":"search","text":"찾을 글자"} 소스에서 글자를 찾는다.
 - {"action":"style","file":"CSS 파일","selector":"실제 클래스 선택자","property":"CSS 속성","value":"시안 값","why":"근거"} 공통 스타일 회귀에는 이 도구를 우선 사용한다. 실제 소스에 있는 클래스 조합에만 규칙을 추가/수정한다. 예시는 답이 아니며 실제 화면 계약과 클래스를 선택한다.
 - {"action":"edit_lines","file":"직접 read한 경로","start":교체시작줄,"end":교체끝줄,"replace":"해당 줄 전체의 새 코드","why":"근거"} 기존 줄을 다시 복사할 필요가 없다. 한 줄은 start와 end를 같게 한다. JS/HTML 수정에는 이 도구를 우선 사용한다.
+- {"action":"edit_batch","operations":[{"file":"읽은 파일","start":줄,"end":줄,"replace":"교체 코드"},...],"why":"근거"} 여러 줄 범위나 파일이 함께 바뀌어야 하는 변경을 하나의 후보로 재검증한다.
 - {"action":"edit","file":"경로","start":find가실제로시작하는줄,"find":"바꿀 코드 블록 그대로","replace":"고친 코드 블록","why":"왜 이 수정으로 결함이 사라지는지 한두 문장"} 도구가 사본에 적용해 다시 빌드하고 같은 크기로 재서 결과를 알려 준다.
 - {"action":"rn_style","file":"실제 TSX 파일","selector":"StyleSheet.create 안의 스타일 키","property":"color 등 RN 속성","value":"시안 값"} React Native 스타일을 바꾼다. CSS 전용 style은 RN에 사용하지 않는다.
 - {"action":"jsx_prop","file":"실제 TSX 파일","selector":"실제 JSX 컴포넌트 이름","property":"color 등 속성","value":"시안 값","start":선택적시작줄} JSX 속성을 수정한다. start를 비우면 이 파일의 같은 컴포넌트 사용처 전부를 수정·검증한다.
@@ -40,13 +47,22 @@ const SYSTEM = `너는 디자인 결함을 고치는 코드 에이전트다. 측
 9. [진단 사실]과 [지식]을 먼저 본다. why에 쓰는 숫자는 사실·코드에 있는 것만.`
 
 const JOURNEY_SYSTEM = `Repair the existing frontend code so the browser checks pass.
-Return one JSON action. Begin by reading the relevant source. Prefer the file and lines from the source search results.
+Return one JSON action. If the needed code is already in the numbered excerpts, propose the edit now. Otherwise read the smallest relevant range.
 - {"action":"read","file":"existing source path","start":1,"end":20} reads up to 40 lines.
 - {"action":"search","text":"observed endpoint, selector, action key, or identifier"} searches existing source.
 - {"action":"edit_lines","file":"file you read","start":12,"end":12,"replace":"complete replacement for the selected lines","why":"short reason"} tries the actual code and reports browser results.
+- {"action":"edit_batch","operations":[{"file":"read source file","start":12,"end":14,"replace":"replacement"},...],"why":"reason"} validates related changes as one candidate. All ranges must have been read.
 - {"action":"replan","scope":"where you are looking","reason":"new diagnosis based on prior feedback"} follows a rejected change.
 - {"action":"give_up","reason":"why no safe change could be found"} when evidence is exhausted.
-A recorded API request and a visible value that stays the same across different responses indicate a data binding problem. Follow fetch, response parsing, and the DOM assignment in source. Use the returned value, keep existing formatting, and preserve the valid response case. Do not put fixture or expected values into the app. For a clicked control with unchanged output, start at the source line that handles the observed clicked action. Trace how that branch updates state before changing the rendering or filtering algorithm. Make the smallest complete change. To update one expression, replace just the single numbered source line. Do not include neighboring lines. Do not modify fixtures or checks.`
+A recorded API request and a visible value that stays the same across different responses indicate a data binding problem. Follow fetch, response parsing, and the DOM assignment in source. Use the returned value, keep existing formatting, and preserve the valid response case. Do not put fixture or expected values into the app. For a clicked control with unchanged output, start at the source line that handles the observed clicked action. Trace how that branch updates state before changing the rendering or filtering algorithm. Make the smallest complete change. Use edit_batch for dependent changes in separate read ranges, such as state, rendering and an event handler. Preserve unrelated branches and reuse the existing component APIs. A repair must keep working on repeated interactions. Do not modify fixtures or checks.`
+
+const POSITION_SYSTEM = `Repair the measured position of an existing React Native button. Return one JSON action.
+Close the full measured gap with the smallest source change. For an existing top margin on a normal-flow button, add the signed movement to the existing margin. Keep its size, label, accessibility and event handlers.
+- For rn_style, return action, property, value (the complete new value as a string), and why. The tool already knows which file and style belong to the measured button. It edits one property and reruns the browser checks.
+- {"action":"read","file":"source path","start":12,"end":28} reads more numbered lines if needed.
+- {"action":"edit_lines","file":"read file","start":12,"end":12,"replace":"replacement for the complete line","why":"reason"} can change the layout if a style value alone is insufficient.
+- {"action":"replan","scope":"specific source location","reason":"why the previous attempt failed and which layout to inspect next"} follows a failed validation.
+- {"action":"give_up","reason":"reason"} is available when safe changes are exhausted.`
 
 function inside (srcRoot, srcDir, rel) {
   const abs = path.resolve(srcRoot, rel || '')
@@ -103,16 +119,23 @@ const BRANCH_HINTS = ['',
   '[이번 갈래의 방향]\n스타일 값(CSS·SCSS 규칙, 인라인·객체 스타일)에서 원인을 찾아 고친다. 다른 갈래에서 실패한 수정은 반복하지 않는다.',
   '[이번 갈래의 방향]\n컴포넌트·마크업(JSX·HTML 구조, 속성, 조건부 표시, 문구를 만드는 코드)에서 원인을 찾아 고친다. 다른 갈래에서 실패한 수정은 반복하지 않는다.']
 
+function remainingTarget (r, id) {
+  const defect = (r.after || []).find(row => row.id === id)
+  if (!defect) return id
+  const position = defect.position
+  return `${defect.screen} ${defect.labels.join(', ')}${position ? ` (이 후보 적용 시 상단 ${position.impl}px, 시안 ${position.design}px)` : ''}`
+}
+
 const brief = (r) => r.ok ? '검증 통과: 결함이 사라졌고 다른 결함은 생기거나 커지지 않았다'
   : r.error ? r.error
   : r.journey_failures?.length ? '사용자 흐름 재검증 실패: ' + r.journey_failures.join(' / ')
   : r.build_ok === false ? `빌드 실패: ${(r.build_log || '').split('\n').filter((l) => /error/i.test(l)).slice(-3).join(' / ').slice(0, 300)}`
     : r.coverage_errors?.length ? '재검증 범위 누락: ' + r.coverage_errors.join(' / ')
-    : `${r.still && r.still.length ? '결함 남음: ' + r.still.map(id => {const d=(r.after||[]).find(x=>x.id===id);return d?d.screen+' '+d.labels.join('·'):id}).join(', ') : '결함은 사라짐'}${r.regress && r.regress.length ? `, 다른 결함 악화·생김: ${r.regress.map((g) => `${g.screen || "화면 미상"} ${g.rule} ${g.labels.join('·')} ${g.status === 'new' ? '새로 생김' : `${g.px}px로 커짐`}`).join(', ')}` : ''}. 이 수정은 되돌렸다`
+    : `${r.still && r.still.length ? '결함 남음: ' + r.still.map(id => remainingTarget(r, id)).join(', ') : '결함은 사라짐'}${r.regress && r.regress.length ? `, 다른 결함 악화 또는 새 결함: ${r.regress.map(g => `${g.screen || "화면 미상"} ${g.rule} ${g.labels.join(', ')} ${g.status === 'new' ? '새로 생김' : `${g.px}px로 커짐`}`).join(', ')}` : ''}. 이 수정은 되돌렸다`
 
 // tryEdits(edits, label, targetIds) → 검증 결과. 반환: { attempts[], verified }
 function allowedActions (needsReplan, scopedOnly, reads = 0) {
-  const actions = needsReplan ? ['replan', 'give_up'] : scopedOnly ? ['style', 'read', 'search', 'give_up'] : ACTION.properties.action.enum
+  const actions = needsReplan ? ['replan', 'give_up'] : scopedOnly ? ['style', 'read', 'search', 'give_up'] : ACTION.properties.action.enum.filter(action => action !== 'replan')
   return reads >= 5 ? actions.filter(a=>a!=='read' && a!=='search') : actions
 }
 
@@ -127,6 +150,25 @@ function actionSchema(d,scopes,needsReplan,scopedOnly,reads,local=false){
   if(selectors.length){properties.selector={type:'string',enum:selectors};properties.property={type:'string',enum:[color.prop]};properties.value={type:'string',enum:[color.design]}}
  }
  return {...ACTION,properties};
+}
+
+function positionActionSchema (schema, structuredFirst) {
+  if (structuredFirst) {
+    return {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['rn_style'] },
+        property: schema.properties.property,
+        value: schema.properties.value,
+        why: schema.properties.why
+      },
+      required: ['action', 'property', 'value', 'why']
+    }
+  }
+  const { selector, ...properties } = schema.properties
+  const supported = ['rn_style', 'read', 'search', 'edit_lines', 'edit_batch', 'replan', 'give_up']
+  const actions = properties.action.enum.filter(action => supported.includes(action))
+  return { ...schema, properties: { ...properties, action: { type: 'string', enum: actions } } }
 }
 
 async function codeAgent (d, ctx) {
@@ -176,7 +218,10 @@ async function codeAgent (d, ctx) {
   const grouped = '[이번 공통 작업에서 함께 해결해야 하는 모든 결함]\n'+JSON.stringify(ctx.taskTargets||[{id:d.id,screen:d.screen,labels:d.labels}])+'\n하나의 대표 요소만 고치면 성공이 아니다. 이 목록의 모든 화면 결함을 해결하고 다른 화면의 정상 변형은 보존한다.'
   const fact = grouped + '\n' + journeyFiles + '\n' + journeyEvidence + interactionFacts + '\n' + consumerEvidence + '\n' + spec + facts(compact ? { ...inputDefect, causes: { ...inputDefect.causes, candidates: (inputDefect.causes?.candidates || []).map(({ snippet, context, ...c }) => c) } } : inputDefect, d.screen_title) + '\n[앱 시안 계약: 고장 나지 않은 화면도 보존]\n' + JSON.stringify(d.kind === 'journey' ? [] : (ctx.appContracts || []).filter(c => ctx.taskTargets?.some(t => t.screen === c.screen)).slice(0, 25)) + '\n[등록 화면의 실제 버튼 소스: 변경 전]\n' + JSON.stringify(d.kind === 'journey' ? [] : (ctx.appSources || []).filter(c => ctx.taskTargets?.some(t => t.screen === c.screen)).slice(0, 20)) + '\n[실제 소스 파일 목록]\n' + sourceFiles + '\n[원인 후보 위치와 코드]\n' + anchors + '\n[시안 목적지 문구의 실제 소스 검색]\n' + routeEvidence
   const localJourney = cfg.ollama?.local_only && d.kind === 'journey'
-  const window = localJourney ? findJourneyWindow(srcRoot, srcDir, [...new Set([...(ctx.sourceHints || []), ...sourceFiles.split('\n')])], journeySearch) : null
+  const journeyWindows = localJourney && Array.isArray(ctx.sourceWindows) ? ctx.sourceWindows.slice(0, 8).filter(window =>
+    window && typeof window.file === 'string' && Number.isInteger(window.start) && Number.isInteger(window.end) &&
+    window.start > 0 && window.end >= window.start && window.end - window.start < 40) : []
+  const window = localJourney && !journeyWindows.length ? findJourneyWindow(srcRoot, srcDir, [...new Set([...(ctx.sourceHints || []), ...sourceFiles.split('\n')])], journeySearch) : null
   if (window) {
     const fields = ACTION.properties
     const schema = { type: 'object', properties: {
@@ -210,14 +255,23 @@ async function codeAgent (d, ctx) {
       say(`${d.rule} ${d.labels[0]}: 읽은 범위에서 바로 수정하지 못해 다른 근거를 찾습니다`)
     }
   }
-  const modelConfig = localJourney && /^qwen3\.5(?::|$)/i.test(cfg.ollama.model)
+  const modelConfig = localJourney && cfg.ollama.repair_think === undefined && /^qwen3\.5(?::|$)/i.test(cfg.ollama.model)
     ? { ...cfg, ollama: { ...cfg.ollama, repair_think: true } }
     : cfg
-  const repairEvidence = localJourney
+  const formEvidence = ['F2', 'F3'].includes(d.rule)
+    ? 'Measured form layout. Read the source that renders the control or validation message and the definitions of its own and parent styles. A flex value can dominate height and a fixed ancestor can clip its children. Preserve inputs, validation behavior and messages. Test any dependent edits as one candidate.\n'
+    : ''
+  const formContext = require('../code/form-context')
+  const button = formContext.buttonPositionSource(d, { srcRoot, srcDir })
+  const movement = button ? button.position.design - button.position.impl : 0
+  const repairEvidence = button
+    ? `Target: ${d.labels.join(', ')}. Browser top: ${button.position.impl}px. Figma top: ${button.position.design}px. Move the button ${movement > 0 ? 'down' : 'up'} by ${Math.abs(movement)}px. Signed change: ${movement}px. Its existing style is styles.${button.key} in ${button.file}. Use the numbered source to choose the property and compute its new value.`
+    : localJourney
     ? `Browser failure: ${d.labels.join(', ')}.\n${d.evidence[0]?.text || ''}\n${journeyEvidence}\nExisting source matches:\n${journeyAnchors}\n${journeyFiles}\n${sourceFiles}\nRead the source around the best match before choosing an edit.`
-    : fact
+    : formEvidence + fact
   const prior = attempts.filter((a) => a.edits).map((a) => `- 이전 수정안 ${a.edits[0].file}:${a.edits[0].line} "${a.edits[0].replace.trim().slice(0, 120)}" → ${brief(a)}`).join('\n')
   // 갈래(branch): 같은 사실에서 방향을 달리한 독립 시도를 차례로 돌리고, 검증을 통과한 첫 수정을 채택한다. 기본 1갈래 = 기존 동작
+  const initialWindows = [...journeyWindows, ...formContext.formSourceWindows(d, { srcRoot, srcDir }), ...(button?.windows || [])]
   const nBranch = Math.max(1, Math.min(BRANCH_HINTS.length, Number(process.env.DQA_BRANCHES || cfg.fix?.branches || 1)))
   const tried = new Set(attempts.filter((a) => a.edits).map((a) => a.edits[0].replace.replace(/\s+/g, ' ').trim()))
   const scopes = require('./scoped-style').scopeEvidence(ctx)
@@ -226,7 +280,7 @@ async function codeAgent (d, ctx) {
   const hint = BRANCH_HINTS[branch]
   needsReplan = needsReplan0; scopedOnly = scopedOnly0
   if (branch) { say(`${d.rule}: 새 갈래 ${branch + 1}/${nBranch} — ${hint.split('\n')[1]}`); trail.push({ step: trail.length + 1, action: 'branch', detail: `${branch + 1}/${nBranch}`, result: hint.split('\n')[1] }) }
-  const system = localJourney ? JOURNEY_SYSTEM : cfg.ollama.local_only ? SYSTEM.split('\n').filter(line => !line.startsWith('- {"action":"edit",') && !line.startsWith('1. find')).join('\n').replace('후에 edit한다', '후에 edit_lines를 사용한다') : SYSTEM
+  const system = button ? POSITION_SYSTEM : localJourney ? JOURNEY_SYSTEM : cfg.ollama.local_only ? SYSTEM.split('\n').filter(line => !line.startsWith('- {"action":"edit",') && !line.startsWith('1. find')).join('\n').replace('후에 edit한다', '후에 edit_lines를 사용한다') : SYSTEM
   const msgs = [{ role: 'system', content: system }, { role: 'user', content: `${repairEvidence}${prior ? `\n\n[이미 해 본 수정]\n${prior}` : ''}${hint ? '\n\n' + hint : ''}\n\n첫 행동을 JSON으로 써라.` }]
   if (images.length === 2) {
     msgs[1].images = images
@@ -234,20 +288,48 @@ async function codeAgent (d, ctx) {
   }
   const readFiles = new Set()
   const readRanges = new Map()
+  const readWindows = []
+  for (const selected of initialWindows) {
+    const content = observeRead(srcRoot, srcDir, selected)
+    if (content.startsWith('읽기 실패') || content.length > 3600) continue
+    const [, first, last] = content.split('\n')[0].match(/ (\d+)~(\d+)줄/) || []
+    if (!last) continue
+    readFiles.add(selected.file)
+    readRanges.set(selected.file, [...(readRanges.get(selected.file) || []), [Number(first), Number(last)]])
+    readWindows.push(content)
+    ctx.onObservation?.({ action: 'read', file: selected.file, content })
+    trail.push({ step: trail.length + 1, action: 'read', detail: `${selected.file}:${selected.start}-${selected.end}`, result: button ? '측정한 버튼의 JSX와 스타일 정의 확인' : localJourney ? '레시피에 지정된 소스 범위' : '측정한 폼 요소와 소스의 부모 스타일 확인' })
+  }
   let reads = 0; let edits = 0; const maxSteps = 12
   const failedActions = new Map()
   for (let step = 0; step < maxSteps; step++) {
+    const structuredFirst = button && step === 0 && !needsReplan && readFiles.has(button.file)
     // 문맥 보호: 오래된 관찰은 첫 줄만 남긴다
     const view = msgs.map((m, i) => (m.role === 'user' && i > 1 && i < msgs.length - 4) ? { ...m, content: m.content.split('\n')[0] + ' …(줄임)' } : m)
+    if (readWindows.length > 1 || (initialWindows.length && readWindows.length)) {
+      // Keep validation feedback, the visible source, and the action request in one turn.
+      const last = view.length - 1
+      const request = structuredFirst
+        ? 'Use rn_style now. Give the name of one property in the existing button style and its full new value. The tool applies the property without replacing the line.'
+        : 'Return one JSON action. If changing multiple sections or files together, use edit_batch.'
+      view[last] = { ...view[last], content: view[last].content + '\n\n[이미 읽은 소스 범위]\n' + readWindows.slice(-8).join('\n\n') + '\n\n' + request }
+    }
     if (scopedOnly) view.push({role:'user',content:'[소스와 Figma에서 계산한 선택자 영향 범위]\n'+JSON.stringify(scopes)+'\n'+grouped+'\nconflicting=true인 선택자는 화면별 시안 색이 달라 전체 변경할 수 없다. 대상 결함의 기대 색과 일치하며 covers_all_target_screens=true인 범위를 선택하라. 한 화면만 포함하는 선택자는 공통 작업을 해결하지 못한다. '+(needsReplan?'지금은 replan으로 실패 원인과 새 선택자 범위를 정한다.':'다음 style 행동에는 선택자 전체를 사용하라. 필요한 코드와 영향 범위는 이미 제공되어 있다.')})
     let r
     say(`${d.rule} ${d.labels.slice(0, 2).join(', ')}: 코드 에이전트가 다음 행동을 선택합니다 (${step + 1}/${maxSteps})`)
-    try { r = await askJSON(modelConfig, readFiles.size || !ctx.modelOnly ? actionSchema(d,scopes,needsReplan,scopedOnly,reads,cfg.ollama.local_only) : {...ACTION,properties:{...ACTION.properties,action:{type:"string",enum:["read","search","give_up"]}}}, view) } catch (e) { trail.push({ step: trail.length + 1, action: '오류', result: e.message }); break }
+    const schema = readFiles.size || !ctx.modelOnly
+      ? actionSchema(d, scopes, needsReplan, scopedOnly, reads, cfg.ollama.local_only)
+      : { ...ACTION, properties: { ...ACTION.properties, action: { type: 'string', enum: ['read', 'search', 'give_up'] } } }
+    try { r = await askJSON(modelConfig, button ? positionActionSchema(schema, structuredFirst) : schema, view) } catch (e) { trail.push({ step: trail.length + 1, action: '오류', result: e.message }); break }
     ctx.onModelCall?.({ step: step + 1, ...r.timing, prompt_tokens: r.prompt_eval_count, output_tokens: r.eval_count, action: r.ans?.action || 'invalid-json' })
     const a = r.ans
     if (a?.action === 'edit' && !a.find && Number.isInteger(a.start) && Number.isInteger(a.end) && typeof a.replace === 'string') a.action = 'edit_lines'
+    if (button && a?.action === 'rn_style') {
+      a.file = button.file
+      a.selector = button.key
+    }
     if (!a) { msgs.push({ role: 'assistant', content: String(r.raw).slice(0, 500) }, { role: 'user', content: 'JSON 행동 하나만 써라.' }); continue }
-    const actionKey=JSON.stringify(a, Object.keys(a).filter(k=>!['why','reason'].includes(k)).sort())
+    const actionKey = JSON.stringify(Object.fromEntries(Object.entries(a).filter(([key]) => !['why', 'reason'].includes(key))))
     if((failedActions.get(actionKey)||0)>=2){needsReplan=true;msgs.push({role:'user',content:'같은 실패 행동을 두 번 반복했습니다. 다른 도구나 범위를 선택하거나 give_up 하세요.'});continue}
     ctx.onAction?.(a)
     say(`모델 행동: ${a.action} ${a.file || a.text || a.scope || ''}${a.start ? ':'+a.start : ''}${a.why ? ' — '+a.why : ''}`)
@@ -256,14 +338,15 @@ async function codeAgent (d, ctx) {
     let obs
     if (a.action === 'read') {
       if (reads >= 5) obs = '읽기·검색 횟수를 다 썼다. 허용된 수정 행동 또는 give_up을 선택한다'
-      else { obs = observeRead(srcRoot, srcDir, a); if (!obs.startsWith('읽기 실패')) { reads++; readFiles.add(a.file); const [, first, last] = obs.split('\n')[0].match(/ (\d+)~(\d+)줄/) || []; readRanges.set(a.file, [...(readRanges.get(a.file) || []), [Number(first), Number(last)]]); ctx.onObservation?.({action:'read',file:a.file,content:obs}) } } // 실패한 읽기는 세지 않는다
+      else { obs = observeRead(srcRoot, srcDir, a); if (!obs.startsWith('읽기 실패')) { reads++; readFiles.add(a.file); const [, first, last] = obs.split('\n')[0].match(/ (\d+)~(\d+)줄/) || []; readRanges.set(a.file, [...(readRanges.get(a.file) || []), [Number(first), Number(last)]]); ctx.onObservation?.({action:'read',file:a.file,content:obs}); readWindows.push(obs.slice(0, 3600)) } } // 실패한 읽기는 세지 않는다
       trail.push({ step: trail.length + 1, action: 'read', detail: `${a.file} ${a.start || 1}~${a.end || ''}`, result: obs.split('\n')[0] })
     } else if (a.action === 'search') {
       if (reads >= 5) obs = '읽기·검색 횟수를 다 썼다. 허용된 수정 행동 또는 give_up을 선택한다'
       else { obs = observeSearch(srcRoot, srcDir, a); reads++ }
       trail.push({ step: trail.length + 1, action: 'search', detail: a.text, result: obs.split('\n')[0] })
     } else if (a.action === 'replan') {
-      if (!String(a.reason || '').trim() || !String(a.scope || '').trim()) obs = '재계획 실패: reason과 scope가 필요하다'
+      if (!needsReplan) obs = '재계획 실패: 현재는 수정 또는 필요한 코드 읽기를 실행하세요. 이미 정한 계획을 반복하지 마세요.'
+      else if (!String(a.reason || '').trim() || !String(a.scope || '').trim()) obs = '재계획 실패: reason과 scope가 필요하다'
       else { needsReplan = false; obs = `새 수정 계획: ${a.scope} — ${a.reason}. 아직 검증되지 않았다`; trail.push({ step: trail.length + 1, action: 'replan', detail: a.scope, result: a.reason }) }
     } else if (a.action === 'style') {
       if (needsReplan) { msgs.push({role:'user',content:'직전 실패 근거에 따라 먼저 replan을 하라.'}); continue }
@@ -276,23 +359,25 @@ async function codeAgent (d, ctx) {
         if(res.ok){say('모델 수정 검증 통과: '+brief(res));return {attempts,trail,verified:attempts.length-1}}
         if(edits>=3) break
       } catch (e) { obs = '범위 수정 실패: ' + e.message }
-    } else if (a.action === 'edit' || a.action === 'edit_lines') {
+    } else if (['edit', 'edit_lines', 'edit_batch'].includes(a.action)) {
       if (needsReplan) { msgs.push({ role: 'user', content: '직전 수정이 실패했다. 먼저 replan 행동으로 검증 근거와 새 수정 범위를 설명하라.' }); continue }
 
       try {
-        const { anchoredEdit, lineEdit } = require('./source-edit')
-        if (localJourney && ctx.journeyEvidence?.some(row => row.request?.length) && /\.(?:css|scss)$/.test(a.file)) throw Error('API 응답을 표시하는 데이터 바인딩의 소스를 읽고 수정하세요')
+        const { anchoredEdit, lineEdit, batchLineEdits } = require('./source-edit')
+        const files = a.action === 'edit_batch' && Array.isArray(a.operations) ? a.operations.map(op => op?.file) : [a.file]
+        if (localJourney && ctx.journeyEvidence?.some(row => row.request?.length) && files.some(file => /\.(?:css|scss)$/.test(file))) throw Error('API 응답을 표시하는 데이터 바인딩의 소스를 읽고 수정하세요')
         if (a.action === 'edit_lines' && !(readRanges.get(a.file) || []).some(([first, last]) => first <= a.start && last >= a.end)) throw Error('같은 read 응답에 해당 줄 전체가 있어야 합니다')
-        const e = a.action === 'edit_lines' ? lineEdit(a, { ...ctx, readRanges: readRanges.get(a.file) }) : anchoredEdit(a, ctx)
-        const norm=JSON.stringify([e.file,e.range.start,e.replace])
+        const changes = a.action === 'edit_batch' ? batchLineEdits(a.operations, ctx, readRanges)
+          : [a.action === 'edit_lines' ? lineEdit(a, { ...ctx, readRanges: readRanges.get(a.file) }) : anchoredEdit(a, ctx)]
+        const norm = JSON.stringify(changes.map(e => JSON.stringify([e.file, e.range.start, e.replace])).sort())
         if(tried.has(norm))throw Error('이미 실패한 동일 수정입니다. 위치나 값을 반복하지 말고 새 근거로 재계획하세요')
         tried.add(norm);edits++
-        const res=await tryEdits([e],`${d.rule} 코드 에이전트 수정 ${edits}`,targetIds)
-        attempts.push({source:'llm',edits:[e],...res});needsReplan=!res.ok;obs='검증 결과: '+brief(res)
-        trail.push({step:trail.length+1,action:a.action,detail:`${e.file}:${e.line}`,result:brief(res)})
+        const res=await tryEdits(changes,`${d.rule} 코드 에이전트 수정 ${edits}`,targetIds)
+        attempts.push({source:'llm',edits:changes,...res});needsReplan=!res.ok;obs='검증 결과: '+brief(res)
+        trail.push({step:trail.length+1,action:a.action,detail:changes.map(e => `${e.file}:${e.line}`).join(', '),result:brief(res)})
         if(res.ok){say('모델 수정 검증 통과: '+brief(res));return {attempts,trail,verified:attempts.length-1}}
         if(edits>=3)break
-      }catch(e){obs='수정 실패: '+e.message;needsReplan=true;trail.push({step:trail.length+1,action:a.action,detail:a.file,result:obs})}
+      }catch(e){obs='수정 실패: '+e.message;needsReplan=!localJourney && !button;trail.push({step:trail.length+1,action:a.action,detail:a.file,result:obs})}
     } else if (a.action === 'rn_style' || a.action === 'jsx_prop') {
       if(needsReplan){msgs.push({role:'user',content:'먼저 replan으로 실패 근거와 바꿀 접근을 정하세요'});continue}
       try{

@@ -8,6 +8,7 @@ const { RUNS, readJSON, writeJSON, assertAllowedPath, sha1 } = require('../core/
 const { applyEdits } = require('./fix')
 
 const { assertVerifiedCombined } = require('./validation')
+const { assertProjectChecks } = require('./project-checks')
 
 const CONFIRM = '적용'
 const CONFIRM_UNDO = '되돌리기'
@@ -23,15 +24,17 @@ function load (args) {
 }
 
 // 적용할 수정: --defect가 있으면 그 결함의 검증된 수정, 없으면 함께 적용해 검증된 묶음
-function pick (fx, defect) {
+function pick (fx, defect, scripts) {
   if (defect) {
     const it = fx.items.find((x) => x.defect_id === defect)
     if (!it || it.verified === null || it.verified === undefined) throw new Error(`결함 ${defect}에 검증된 수정이 없다`)
     const attempt = it.attempts[it.verified]
     if (!attempt || attempt.ok !== true || attempt.build_ok !== true || attempt.failed_sizes || (attempt.regress || []).length) throw new Error('결함 수정 검증이 성공하지 않았다')
+    assertProjectChecks(attempt.project_checks, scripts)
     return { edits: attempt.edits, before: it.before_sha1 || {}, label: `결함 ${defect}의 수정` }
   }
   const c = assertVerifiedCombined(fx.combined)
+  assertProjectChecks(c.project_checks, scripts)
   return { edits: c.edits, before: c.before_sha1 || {}, label: `검증된 수정 ${c.edits.length}개 묶음(결함 ${c.fixed_count}건 사라짐)` }
 }
 
@@ -40,7 +43,7 @@ function applyFix (args, cfg) {
   const project = assertAllowedPath(m.local.project, cfg)
   const backup = path.join(runDir, 'fix', 'backup')
   if (args.undo) return undo(args, runDir, project)
-  const sel = pick(fx, args.defect)
+  const sel = pick(fx, args.defect, m.local.verification_scripts)
   const files = [...new Set(sel.edits.map((e) => e.file))]
   const changedSince = files.filter((rel) => {
     const f = path.join(project, rel)

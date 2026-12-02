@@ -30,7 +30,7 @@ function designReactions (spec) {
 }
 
 async function openScreen (browser, { origin, recipe, w, h, cfg, counters }) {
-  const ctx = await newContext(browser, { origin, width: w, height: h, allowHosts: recipe.allow_hosts, blocked: counters.blocked, stubs: recipe._stubs, stubbed: [], writes: counters.writes })
+  const ctx = await newContext(browser, { origin, width: w, height: h, clock: recipe.clock, allowHosts: recipe.allow_hosts, blocked: counters.blocked, stubs: recipe._stubs, stubbed: [], writes: counters.writes })
   const page = await ctx.newPage()
   // 오류 메시지와 함께 스택 맨 위 몇 줄(번들 안의 함수 이름·위치)을 남긴다(원인 찾기용)
   page.on('pageerror', (e) => { counters.errors.push(String(e.message || e).split('\n')[0].slice(0, 200)); counters.stacks.push(String(e.stack || '').split('\n').slice(1, 4).map((l) => l.trim().replace(origin, '')).join(' ← ').slice(0, 300)) })

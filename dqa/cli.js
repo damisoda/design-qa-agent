@@ -12,7 +12,7 @@
 //   dqa design list | dqa design pull --url <Figma 프레임 링크> [--name <이름>] [--group <묶음>]   (토큰은 환경 변수 FIGMA_TOKEN)
 //   dqa local-repair --profile <JSON> [--mode inspect|rules|model|hybrid]
 //   dqa repair-status --run <실행 ID>
-//   dqa doctor | dqa up | dqa serve [--port 8792]
+//   dqa doctor [--hosted] | dqa up | dqa serve [--port 8792] [--hosted]
 const { loadConfig } = require('./core/util')
 
 function parseArgs (argv) {
@@ -61,6 +61,10 @@ async function main () {
   } else if (cmd === 'design' && sub === 'pull') {
     const r = await require('./design/figma_rest').pull({ url: args.url, name: args.name, group: args.group })
     console.log(`시안 목록에 넣음: ${r.name} (${r.base}, 노드 ${r.nodes}개, 스타일 토큰 ${r.tokens}개${r.png ? '' : ', 그림 없음'}) → dqa check … --design ${r.name}`)
+  } else if (cmd === 'design' && sub === 'import-mcp') {
+    const { assertAllowedPath, readJSON } = require('./core/util')
+    if (typeof args.file !== 'string') throw Error('design import-mcp --file <Figma MCP 스냅샷 JSON>')
+    console.log(JSON.stringify(require('./design/figma-mcp').importSnapshot(readJSON(assertAllowedPath(args.file, cfg)))))
   } else if (cmd === 'doctor') {
     process.exitCode = await require('./ops/doctor').doctor(args, cfg)
   } else if (cmd === 'up') {

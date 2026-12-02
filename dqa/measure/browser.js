@@ -3,10 +3,10 @@ const { chromium } = require('playwright-core')
 const { findChrome } = require('../core/util')
 const { dqaLayoutSig, dqaFonts } = require('./inpage')
 
-async function launch () {
+async function launch ({ sandbox = process.env.DQA_HOSTED === '1', timeout } = {}) {
   const exe = findChrome()
   if (!exe) throw new Error('Playwright 크롬을 찾지 못했다(~/Library/Caches/ms-playwright). DQA_CHROME으로 경로를 줄 수 있다')
-  return chromium.launch({ executablePath: exe })
+  return chromium.launch({ executablePath: exe, chromiumSandbox: sandbox, ...(timeout && { timeout }) })
 }
 
 // 응답 대역(stub): 백엔드 없이 화면을 띄우려고 레시피가 정한 API 응답을 브라우저 안에서 돌려준다(네트워크로 나가지 않는다).
@@ -25,12 +25,12 @@ function fillBody (v, body) {
   return v
 }
 
-async function newContext (browser, { origin, width, height, allowHosts, blocked, stubs, stubbed, writes }) {
+async function newContext (browser, { origin, width, height, clock, allowHosts, blocked, stubs, stubbed, writes }) {
   const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, serviceWorkers: 'block', hasTouch: true, isMobile: true, locale: 'ko-KR' })
   const allow = new Set([origin, ...(allowHosts || []).map((h) => (h.startsWith('http') ? h : `https://${h}`))].map((u) => new URL(u).origin))
   // Freeze wall time only: animations, timeouts and performance.now keep advancing.
   // The same timestamp is used for baseline, candidates and all browser contexts.
-  await ctx.addInitScript(({ epoch }) => {
+  if (clock !== 'real') await ctx.addInitScript(({ epoch }) => {
     const NativeDate = Date
     function FixedDate (...args) {
       if (!new.target) return new NativeDate(epoch).toString()

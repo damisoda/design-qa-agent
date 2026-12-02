@@ -37,3 +37,17 @@ test('recipe geolocation grants only the local app origin and preserves applicat
 test('combined edits retain identical insertions at distinct source ranges',()=>{
  const {uniqueEdits}=require('../fix/source-edit');const text='abcdef';const make=start=>({file:'src/a.tsx',find:'',replace:'X',range:{start,end:start,sha256:require('../fix/source-edit').hash(text)}});const edits=uniqueEdits([make(1),make(3),make(1)]);assert.equal(edits.length,2);assert.equal(applyRanges(text,edits),'aXbcXdef');
 });
+
+test('recipes can use the real browser clock for time-dependent interaction', async () => {
+  const browser = await launch()
+  try {
+    const ctx = await newContext(browser, { origin: 'http://127.0.0.1', width: 375, height: 812, clock: 'real' })
+    const page = await ctx.newPage()
+    const elapsed = await page.evaluate(async () => {
+      const before = Date.now()
+      await new Promise(resolve => setTimeout(resolve, 45))
+      return Date.now() - before
+    })
+    assert.ok(elapsed > 0)
+  } finally { await browser.close() }
+})
