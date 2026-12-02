@@ -12,7 +12,7 @@
 //   dqa design list | dqa design pull --url <Figma 프레임 링크> [--name <이름>] [--group <묶음>]   (토큰은 환경 변수 FIGMA_TOKEN)
 //   dqa local-repair --profile <JSON> [--mode inspect|rules|model|hybrid]
 //   dqa repair-status --run <실행 ID>
-//   dqa doctor | dqa up | dqa serve [--port 8792] [--hosted]
+//   dqa doctor [--hosted] | dqa up | dqa serve [--port 8792] [--hosted]
 const { loadConfig } = require('./core/util')
 
 function parseArgs (argv) {

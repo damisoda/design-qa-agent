@@ -651,6 +651,7 @@ async function serve (args, cfg) {
   if (isolation.hosted()) {
     require('./hosted').validate()
     try { await isolation.preflight() } catch (error) { throw Error('Docker를 시작하고 DQA 빌드 이미지를 준비해 주세요.', { cause: error }) }
+    try { await require('../ops/hosted-check').chromiumReady() } catch (error) { throw Error('배포 모드에 필요한 Chromium 샌드박스를 시작하지 못했습니다.', { cause: error }) }
   }
   const port = Number(args.port || cfg.serve.port)
   const server = http.createServer((req, res) => { handle(req, res, cfg).catch((e) => send(res, 500, { ok: false, error: e.message })) })

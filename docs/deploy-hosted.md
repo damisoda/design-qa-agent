@@ -4,7 +4,7 @@
 
 ## 호스트 준비
 
-Node.js, Docker, Chromium, Ollama와 GitHub CLI를 준비한다. macOS의 Colima에서도 실행할 수 있다. 전용 서비스 계정에서 GitHub CLI 로그인을 완료하고, Ollama를 호스트의 `127.0.0.1:11434`에서 실행한다. 모델은 기본 `qwen3.5:4b`이며 `DQA_MCP_MODEL`로 변경할 수 있다.
+Node.js, Docker, Chromium, Ollama, GitHub CLI와 ripgrep을 준비한다. macOS의 Colima에서도 실행할 수 있다. 전용 서비스 계정에서 GitHub CLI 로그인을 완료하고, Ollama를 호스트의 `127.0.0.1:11434`에서 실행한다. 모델은 기본 `qwen3.5:4b`이며 `DQA_MCP_MODEL`로 변경할 수 있다.
 
 ```sh
 npm ci --prefix dqa
@@ -27,8 +27,11 @@ node dqa/cli.js design import-mcp --file /path/to/figma-snapshot.json
 | `DQA_BUILD_IMAGE` | 선택 사항. 기본값 `node:22-bookworm`. 설치한 이미지 digest를 지정할 수 있음 |
 
 ```sh
+node dqa/cli.js doctor --hosted
 node dqa/cli.js serve --hosted --port 8792
 ```
+
+DQA는 운영 모드에서 Chromium의 샌드박스를 켠다. 시작 전 점검은 Docker 이미지, 브라우저 실행, 로컬 모델, GitHub 로그인을 확인한다. 자동화에서는 `doctor --hosted --json`의 결과와 종료 코드를 사용한다.
 
 DQA는 루프백에 바인딩된다. 외부에서 접속할 때는 HTTPS 역방향 프록시를 연결한다. Caddy를 사용한다면 아래 예시의 도메인을 교체한다.
 
@@ -39,6 +42,14 @@ dqa.example.com {
 ```
 
 서비스 계정의 설치 디렉터리에서 `dqa/state`와 `dqa/runs`를 유지한다. 이 두 디렉터리에 연결 정보, 기준 시안, 브라우저 캡처와 검증 기록이 저장된다.
+
+Linux에서 프로세스를 관리하는 경우 [systemd 서비스 파일](../deploy/dqa-hosted.service)을 사용할 수 있다. 예시는 `dqa` 계정과 `/opt/design-qa-agent` 설치 경로를 사용한다. 계정에 설치 경로와 Docker 접근 권한을 부여하고, 환경 변수는 서비스 관리자만 읽는 `/etc/dqa/hosted.env`에 저장한다. 환경을 준비한 뒤 서비스 파일을 `/etc/systemd/system/`에 복사하고 등록한다.
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now dqa-hosted.service
+sudo journalctl -u dqa-hosted.service -n 30
+```
 
 ## 빌드 지원 범위
 

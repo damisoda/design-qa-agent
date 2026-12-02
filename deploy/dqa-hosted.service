@@ -1,0 +1,20 @@
+[Unit]
+Description=DQA team deployment
+After=network-online.target docker.service
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=dqa
+WorkingDirectory=/opt/design-qa-agent
+EnvironmentFile=/etc/dqa/hosted.env
+UMask=0077
+ExecStartPre=/usr/bin/node dqa/cli.js doctor --hosted
+ExecStart=/usr/bin/node dqa/cli.js serve --hosted --port 8792
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
