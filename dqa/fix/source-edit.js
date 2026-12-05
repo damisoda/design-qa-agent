@@ -32,8 +32,21 @@ function anchoredEdit(a,ctx){const abs=fileIn(ctx,a.file),text=fs.readFileSync(a
 }
 // If a replacement repeats surrounding source, use that unchanged context to
 // locate an inclusive range inside a read window. Ambiguous matches keep the explicit range.
-function alignedLines (lines, replacement, start, end, readRanges) {
+function alignedLines (lines, replacement, start, end, readRanges, preserveAdjacent) {
   const next = replacement.split('\n')
+  if (preserveAdjacent && next.length === 1 && start < end && readRanges?.some(([first, last]) => first <= start && last >= end)) {
+    const declaration = line => line.match(/^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/)?.[1]
+    const name = declaration(next[0])
+    if (name && declaration(lines[start - 1]) === name) {
+      try {
+        const [original] = ast(lines[start - 1]).program.body
+        const [updated] = ast(next[0]).program.body
+        if (original?.type === 'VariableDeclaration' && updated?.type === 'VariableDeclaration' &&
+            original.end === lines[start - 1].trimEnd().length && updated.end === next[0].trimEnd().length &&
+            original.declarations.length === 1 && updated.declarations.length === 1) return [start, start]
+      } catch {}
+    }
+  }
   if (next.length < 4 || next.length === end - start + 1 || !readRanges?.length) return [start, end]
   const matches = []
   for (let from = Math.max(1, start - 5); from <= start; from++) {
@@ -53,7 +66,7 @@ function anchoredLines (action, ctx) {
   const text = fs.readFileSync(fileIn(ctx, file), 'utf8')
   const lines = text.split('\n')
   if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end > lines.length || end - start >= 40 || typeof replace !== 'string') throw Error('유효한 읽은 줄 범위와 교체 코드가 필요합니다')
-  const [first, last] = alignedLines(lines, replace, start, end, ctx.readRanges)
+  const [first, last] = alignedLines(lines, replace, start, end, ctx.readRanges, ctx.preserveAdjacent)
   const offset = first === 1 ? 0 : lines.slice(0, first - 1).join('\n').length + 1
   const old = lines.slice(first - 1, last).join('\n')
   if (old === replace) throw Error('바뀌는 것이 없습니다')
@@ -67,6 +80,19 @@ function lineEdit (action, ctx) {
   return edit
 }
 
+function observedReplacement (op, ctx) {
+  const text = fs.readFileSync(fileIn(ctx, op.file), 'utf8')
+  const lines = text.split('\n')
+  const first = lines.slice(0, op.start - 1).join('\n').length + Number(op.start > 1)
+  const observed = lines.slice(op.start - 1, op.end).join('\n')
+  const offset = observed.indexOf(op.find)
+  if (typeof op.find !== 'string' || !op.find.trim() || typeof op.replace !== 'string' ||
+      offset < 0 || observed.indexOf(op.find, offset + 1) >= 0 || op.find === op.replace) {
+    throw Error(`읽은 범위에 한 번 나오는 실제 코드와 변경할 내용을 지정하세요. ${op.file}:${op.start}-${op.end}`)
+  }
+  return { text, edit: rangeEdit(op.file, text, first + offset, first + offset + op.find.length, op.replace, op.why || '읽은 코드 일부 수정') }
+}
+
 function batchLineEdits (operations, ctx, readByFile) {
   if (!Array.isArray(operations) || operations.length < 2 || operations.length > 6) throw Error('함께 검증할 수정 범위를 2개 이상 6개 이하로 지정하세요')
   const files = new Map()
@@ -74,16 +100,22 @@ function batchLineEdits (operations, ctx, readByFile) {
   for (const op of operations) {
     if (!op || typeof op.file !== 'string' || !/\.(?:[jt]sx?|css|scss|html|vue|svelte)$/.test(op.file)) throw Error('지원하는 프런트 소스만 수정할 수 있습니다')
     const reads = readByFile.get(op.file)
-    if (!reads?.some(([first, last]) => first <= op.start && last >= op.end)) throw Error(`먼저 수정할 줄 범위를 직접 읽으세요. ${op.file}`)
+    if (!Number.isInteger(op.start) || !Number.isInteger(op.end) || op.end < op.start || !reads?.some(([first, last]) => first <= op.start && last >= op.end)) throw Error(`먼저 수정할 줄 범위를 직접 읽으세요. ${op.file}:${op.start}-${op.end}`)
     const file = path.relative(fs.realpathSync(ctx.srcRoot), fs.realpathSync(fileIn(ctx, op.file)))
-    const { text, edit } = anchoredLines({ ...op, file }, { ...ctx, readRanges: reads })
+    const { text, edit } = op.find === undefined
+      ? anchoredLines({ ...op, file }, { ...ctx, readRanges: reads })
+      : observedReplacement({ ...op, file }, ctx)
     if (!files.has(file)) files.set(file, { text, edits: [] })
     files.get(file).edits.push(edit)
     batch.push(edit)
   }
   for (const [file, { text, edits }] of files) {
-    const after = applyRanges(text, edits)
-    if (/\.[jt]sx?$/.test(file)) ast(after)
+    try {
+      const after = applyRanges(text, edits)
+      if (/\.[jt]sx?$/.test(file)) ast(after)
+    } catch (error) {
+      throw Error(`${file}: ${error.message}. 수정 범위 ${edits.map(edit => edit.line).join(', ')}. 관련 코드만 find로 지정해 주변 태그와 괄호를 유지하세요.`)
+    }
   }
   return batch
 }
@@ -104,4 +136,4 @@ function svgColorEdits(d,srcRoot){
  if(!edits.length||!targetMatched)return [];ast(applyRanges(text,edits));return [{source:'rule',file:c.file,line:edits[0].line,edits,why:'실제 SVG 색이 currentColor로 치환되지만 사용하는 컴포넌트에 색이 없어 상속값이 달라집니다. 같은 원본 색 자산의 사용처에 시안 색을 전달합니다.'}]
 }
 function uniqueEdits(edits){return [...new Map(edits.map(e=>[JSON.stringify([e.file,e.range||e.line||null,e.find,e.replace]),e])).values()]}
-module.exports={uniqueEdits,ast,visit,hash,applyRanges,structuredEdit,anchoredEdit,lineEdit,batchLineEdits,svgColorEdits}
+module.exports={uniqueEdits,ast,visit,hash,rangeEdit,applyRanges,structuredEdit,anchoredEdit,lineEdit,batchLineEdits,svgColorEdits}

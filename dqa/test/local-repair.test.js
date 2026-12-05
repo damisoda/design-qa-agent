@@ -154,6 +154,14 @@ test('dependent changes in one or more files are checked together against previo
   assert.equal(changed.get('b.js').after, 'export const value = 2\n')
   assert.throws(() => batchLineEdits(ops, ctx, new Map([['a.js', [[1, 3]]]])), /먼저/)
   assert.throws(() => batchLineEdits([ops[0], ops[0]], ctx, reads), /겹치는/)
+  const fragments = [
+    { file: 'a.js', start: 1, end: 1, find: 'answer', replace: 'result' },
+    { file: 'b.js', start: 1, end: 1, find: 'value', replace: 'total' }
+  ]
+  const fragmentChanges = applyEdits(root, batchLineEdits(fragments, ctx, reads))
+  assert.match(fragmentChanges.get('a.js').after, /export function result\(/)
+  assert.equal(fragmentChanges.get('b.js').after, 'export const total = 1\n')
+  assert.throws(() => batchLineEdits([{ ...fragments[0], find: 'missing' }, fragments[1]], ctx, reads), /읽은 범위/)
   assert.equal(fs.readFileSync(path.join(root, 'b.js'), 'utf8'), 'export const value = 1\n')
 })
 
@@ -207,4 +215,53 @@ test('the local agent verifies grouped actions as a single candidate', async (t)
   })
   assert.equal(trials, 1)
   assert.equal(result.verified, 0)
+})
+
+test('dialog repair uses the failing observation and keeps the unrelated selection branch', t => {
+  const { relatedJourneyEvidence } = require('../recipes/journeys')
+  const { dialogTriggerEdits } = require('../code/dialog-context')
+  const { applyEdits } = require('../fix/fix')
+  const srcRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dqa-dialog-repair-'))
+  t.after(() => fs.rmSync(srcRoot, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(srcRoot, 'Panel.tsx'), `
+import {useEffect, useRef} from 'react'
+import {Detail} from './Detail'
+export function Panel({selection}) {
+  return <main>{selection && (<aside role="dialog">
+    {selection.detailId !== undefined ? (<div><Detail id={selection.detailId} /></div>) : <p>Collection</p>}
+  </aside>)}</main>
+}
+`)
+  fs.writeFileSync(path.join(srcRoot, 'Detail.tsx'), `
+export function Detail({id, trigger}) {
+  function open() {}
+  return <>{trigger ? trigger(open) : <button onClick={open}>Read article</button>}<aside role="dialog">{id}</aside></>
+}
+`)
+  const selector = '[role="dialog"]'
+  const defect = { kind: 'journey', screen: 'panel', journey: { selector } }
+  const row = { id: 'open-details', screen: 'panel', assertions: [
+    { expected: { selector, count: 0 }, observed: 0 },
+    { expected: { selector, contains: 'Article body' }, observed: 'Title\nRead article' }
+  ] }
+  const journeyEvidence = relatedJourneyEvidence(defect, [row])
+  assert.equal(journeyEvidence[0].observed, 'Title\nRead article')
+  const ctx = { srcRoot, srcDir: '.', sourceWindows: [{ file: 'Panel.tsx' }, { file: 'Detail.tsx' }], journeyEvidence }
+  const [proposal] = dialogTriggerEdits(defect, ctx)
+  const changed = applyEdits(srcRoot, proposal.edits).get('Panel.tsx').after
+  assert.match(changed, /trigger=\{open => <OpenOnActivation/)
+  assert.match(changed, /role="dialog">\s*\{<p>Collection<\/p>\}/)
+  assert.equal(dialogTriggerEdits(defect, { ...ctx, journeyEvidence: [] }).length, 0)
+})
+
+test('a journey declaration repair keeps the adjacent statements in the model range', t => {
+  const srcRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dqa-single-declaration-'))
+  t.after(() => fs.rmSync(srcRoot, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(srcRoot, 'ui.js'), 'const label = "old"\nview.textContent = label\n')
+  const edit = require('../fix/source-edit').lineEdit(
+    { file: 'ui.js', start: 1, end: 2, replace: 'const label = "new"' },
+    { srcRoot, srcDir: '.', readRanges: [[1, 2]], preserveAdjacent: true }
+  )
+  assert.equal(require('../fix/fix').applyEdits(srcRoot, [edit]).get('ui.js').after,
+    'const label = "new"\nview.textContent = label\n')
 })
