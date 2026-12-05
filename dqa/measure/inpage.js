@@ -570,11 +570,22 @@ async function dqaScan (opt) {
   }
   // A2 입력칸 안내 글자: 비어 있는 입력칸의 placeholder 글자도 글자다(WCAG 1.4.3)
   for await (const e of inspectRows('A2', document.querySelectorAll('input, textarea'), x => x, 'placeholder')) {
-    if (ignored(e) || !visible(e) || e.value || !e.placeholder || e.disabled || e.type === 'hidden') continue
-    const pc = rgba(getComputedStyle(e, '::placeholder').color); const bg = bgBehind(e); if (!pc || !bg) continue
-    const f = { r: pc.r * pc.a + bg.r * (1 - pc.a), g: pc.g * pc.a + bg.g * (1 - pc.a), b: pc.b * pc.a + bg.b * (1 - pc.a) }
-    const ratio = ratioOf(f, bg); const size = parseFloat(css(e).fontSize) / scale; const need = size >= 24 ? 3 : 4.5
-    if (ratio < need) push('A2', e, 'placeholder_contrast_x100', ratio * 100, need * 100, `입력칸 안내 글자(placeholder) 대비 ${ratio.toFixed(2)}:1로 기준(${need}:1) 미만(글자 ${getComputedStyle(e, '::placeholder').color})`, {})
+    if (ignored(e) || !visible(e) || e.value || !e.placeholder || e.closest('[aria-disabled=true], :disabled') || e.type === 'hidden') continue
+    const style = getComputedStyle(e, '::placeholder')
+    const pc = rgba(style.color); const bg = bgBehind(e); if (!pc || !bg) continue
+    let foreground = mixc(pc, bg, pc.a * Number(style.opacity))
+    let background = bg
+    const fd = fade(e)
+    if (fd.top) {
+      const base = (fd.top.parentElement && bgBehind(fd.top.parentElement)) || { r: 255, g: 255, b: 255 }
+      foreground = mixc(foreground, base, fd.op)
+      background = mixc(background, base, fd.op)
+    }
+    const ratio = ratioOf(foreground, background)
+    const size = parseFloat(style.fontSize) / scale
+    const need = size >= 24 || (size >= 18.66 && Number(style.fontWeight) >= 700) ? 3 : 4.5
+    if (ratio < need) push('A2', e, 'placeholder_contrast_x100', ratio * 100, need * 100,
+      `입력칸 안내 글자(placeholder) 대비 ${ratio.toFixed(2)}:1로 기준(${need}:1) 미만(글자 ${style.color}, 유효 투명도 ${R(pc.a * Number(style.opacity) * fd.op * 100)}%)`, {})
   }
   // 그림 위 글자: 글자가 <img> 위에 그려지면 뒤 배경은 그림 픽셀이다. 위 A2는 조상 배경만 보므로 그림 픽셀과의 대비를 따로 잰다.
   // 흐름 속 글자(사진 설명·제목)가 그림 위로 밀려 올라갔으면 겹침(R3, 기준 3:1), 일부러 얹은 글자(절대 위치)면 대비 부족(A2)으로 본다.
@@ -641,12 +652,17 @@ async function dqaScan (opt) {
   // D4 그림 결함: 불러오지 못한 그림(깨짐), 원본 비율과 다르게 늘어난 그림(object-fit: fill)
   for await (const img of inspectRows('D4', document.querySelectorAll('img'))) {
     if (ignored(img)) continue
-    const b = img.getBoundingClientRect(); const s = css(img)
+    const s = css(img)
     if (!visible(img)) continue // 투명한 그림(react-native-web이 접근성용으로 깔아 두는 img 등)은 뺀다
     if (img.complete && img.naturalWidth === 0) { push('D4', img, 'broken_image', 1, 1, `그림을 불러오지 못해 깨진 그림이 보임(${(img.getAttribute('src') || '').slice(0, 60)})`, { diag: { code: 'broken_image', text: '그림 주소가 틀렸거나 파일이 없다' } }); continue }
-    if (!img.naturalWidth || b.width * b.height < 144 || Math.min(b.width, b.height) < 12) continue // 아이콘·로고 크기(12px 이상)도 본다
+    const pixels = property => parseFloat(s[property]) || 0
+    const horizontal = pixels('paddingLeft') + pixels('paddingRight') + pixels('borderLeftWidth') + pixels('borderRightWidth')
+    const vertical = pixels('paddingTop') + pixels('paddingBottom') + pixels('borderTopWidth') + pixels('borderBottomWidth')
+    const width = pixels('width') - (s.boxSizing === 'border-box' ? horizontal : 0)
+    const height = pixels('height') - (s.boxSizing === 'border-box' ? vertical : 0)
+    if (!img.naturalWidth || width * height < 144 || Math.min(width, height) < 12) continue // 아이콘·로고 크기(12px 이상)도 본다
     if (s.objectFit === 'fill' || !s.objectFit) {
-      const nat = img.naturalWidth / img.naturalHeight; const shown = b.width / b.height; const d = Math.abs(shown / nat - 1)
+      const nat = img.naturalWidth / img.naturalHeight; const shown = width / height; const d = Math.abs(shown / nat - 1)
       if (d > 0.05) push('D4', img, 'distortion_pct', d * 100, 5, `그림 비율이 원본 ${nat.toFixed(2)}에서 ${shown.toFixed(2)}로 ${R(d * 100)}% 바뀌어 늘어나 보임(object-fit ${s.objectFit})`, { diag: { code: 'image_distorted', text: '폭과 높이를 따로 고정하고 object-fit을 fill(기본값)로 둬 원본 비율이 깨졌다. cover나 contain, 또는 aspect-ratio를 쓴다' } })
     }
   }
