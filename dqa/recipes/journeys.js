@@ -190,8 +190,12 @@ function relatedJourneyEvidence (defect, rows) {
   const selector = defect.journey?.selector
   if (!selector) return []
   const evidence = new Map()
-  for (const row of rows.filter(r => r.screen === defect.screen)) {
-    const assertion = (row.assertions || []).find(a => a.expected.selector === selector)
+  const scenarios = rows.filter(row => row.screen === defect.screen)
+    .sort((a, b) => Number(a.ok === true) - Number(b.ok === true))
+  for (const row of scenarios) {
+    const matching = (row.assertions || []).filter(a => a.expected.selector === selector)
+    const assertion = matching.find(a => a.expected === row.step?.expect ||
+      (a.observed !== undefined && !matchesObservation(a.expected, a.observed))) || matching[0]
     if (!assertion || evidence.has(row.id)) continue
     evidence.set(row.id, { scenario: row.id, request: row.stubbed, ...assertion })
   }

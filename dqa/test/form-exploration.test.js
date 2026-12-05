@@ -85,6 +85,21 @@ test('blank form exploration finds obscured feedback and blocks application requ
     assert.match(coverage({ measurements: [row] }, { measurements: [undersized] }).join(' '), /15px/)
     const hidden = { ...row, exploration: { ...result, action: { ...result.action, status: 'no_semantic_feedback', feedback: 0 } } }
     assert.match(coverage({ measurements: [row] }, { measurements: [hidden] }).join(' '), /검증 메시지/)
+    await page.setContent(`<form>
+      <input><input><button>Send report</button>
+      <div style="position:relative;height:15px" id="status"></div>
+      <div style="position:relative;pointer-events:none">Next section</div>
+    </form><script>
+      document.querySelector('form').onsubmit = event => {
+        event.preventDefault()
+        document.querySelector('#status').innerHTML =
+          '<div role="alert" style="position:absolute;top:12px">Required field</div>'
+      }
+    </script>`)
+    const overlap = await probeForm(page, await page.evaluate(formInventory), {
+      run: { file: rel => path.join(dir, rel) }, tag: 'overlap', shots: false
+    })
+    assert.equal(overlap.issues[0]?.rule, 'F3')
   } finally { await browser.close() }
 })
 

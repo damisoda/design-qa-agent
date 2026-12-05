@@ -16,7 +16,7 @@ const ACTION = {
     operations: {
       type: 'array', minItems: 2, maxItems: 6,
       items: { type: 'object', properties: {
-        file: { type: 'string' }, start: { type: 'integer' }, end: { type: 'integer' }, replace: { type: 'string' }
+        file: { type: 'string' }, start: { type: 'integer' }, end: { type: 'integer' }, find: { type: 'string' }, replace: { type: 'string' }
       }, required: ['file', 'start', 'end', 'replace'] }
     }
   },
@@ -51,7 +51,7 @@ Return one JSON action. If the needed code is already in the numbered excerpts, 
 - {"action":"read","file":"existing source path","start":1,"end":20} reads up to 40 lines.
 - {"action":"search","text":"observed endpoint, selector, action key, or identifier"} searches existing source.
 - {"action":"edit_lines","file":"file you read","start":12,"end":12,"replace":"complete replacement for the selected lines","why":"short reason"} tries the actual code and reports browser results.
-- {"action":"edit_batch","operations":[{"file":"read source file","start":12,"end":14,"replace":"replacement"},...],"why":"reason"} validates related changes as one candidate. All ranges must have been read.
+- {"action":"edit_batch","operations":[{"file":"read source file","start":12,"end":14,"replace":"replacement"},...],"why":"reason"} validates related changes as one candidate. All ranges must have been read. For JSX or TypeScript, include a find field with the exact unique text inside each range and replace just that fragment. This preserves the rest of the line and surrounding JSX. Keep replacement fragments disjoint.
 - {"action":"replan","scope":"where you are looking","reason":"new diagnosis based on prior feedback"} follows a rejected change.
 - {"action":"give_up","reason":"why no safe change could be found"} when evidence is exhausted.
 A recorded API request and a visible value that stays the same across different responses indicate a data binding problem. Follow fetch, response parsing, and the DOM assignment in source. Use the returned value, keep existing formatting, and preserve the valid response case. Do not put fixture or expected values into the app. For a clicked control with unchanged output, start at the source line that handles the observed clicked action. Trace how that branch updates state before changing the rendering or filtering algorithm. Make the smallest complete change. Use edit_batch for dependent changes in separate read ranges, such as state, rendering and an event handler. Preserve unrelated branches and reuse the existing component APIs. A repair must keep working on repeated interactions. Do not modify fixtures or checks.`
@@ -185,7 +185,11 @@ async function codeAgent (d, ctx) {
   let needsReplan = false; let scopedOnly = false
   const trail = []
   // 1) 규칙 수정안이 있으면 먼저(진단이 분명한 유형)
-  for (const e of ctx.modelOnly ? [] : firstEdits || []) {
+  const proposals = ctx.modelOnly ? [] : [
+    ...(firstEdits || []),
+    ...require('../code/dialog-context').dialogTriggerEdits(d, ctx)
+  ]
+  for (const e of proposals) {
     if (e.skipped) { attempts.push({ source: 'rule', skipped: e.skipped }); continue }
     const changes=e.edits||[e]
     const r = await tryEdits(changes, `${d.rule} 규칙 수정안`, targetIds)
@@ -249,7 +253,7 @@ async function codeAgent (d, ctx) {
       if (a?.action === 'edit_lines' && a.start >= window.start && a.end <= window.end) {
         a.file = window.file
         ctx.onAction?.(a)
-        const edit = require('./source-edit').lineEdit(a, { ...ctx, readRanges: [[window.start, window.end]] })
+        const edit = require('./source-edit').lineEdit(a, { ...ctx, preserveAdjacent: true, readRanges: [[window.start, window.end]] })
         const r = await tryEdits([edit], `${d.rule} 브라우저 근거로 좁힌 모델 수정`, targetIds)
         attempts.push({ source: 'llm', edits: [edit], ...r })
         trail.push({ step: trail.length + 1, action: 'edit_lines', detail: `${edit.file}:${edit.line}`, result: brief(r) })
@@ -304,7 +308,7 @@ async function codeAgent (d, ctx) {
   const readWindows = []
   for (const selected of initialWindows) {
     const content = observeRead(srcRoot, srcDir, selected)
-    if (content.startsWith('읽기 실패') || content.length > 3600) continue
+    if (content.startsWith('읽기 실패') || content.length > 6000) continue
     const [, first, last] = content.split('\n')[0].match(/ (\d+)~(\d+)줄/) || []
     if (!last) continue
     readFiles.add(selected.file)
@@ -324,7 +328,7 @@ async function codeAgent (d, ctx) {
       const last = view.length - 1
       const request = structuredFirst
         ? 'Use rn_style now. Give the name of one property in the existing button style and its full new value. The tool applies the property without replacing the line.'
-        : 'Return one JSON action. If changing multiple sections or files together, use edit_batch.'
+        : 'Return one JSON action. For edits across multiple sections, use edit_batch with exact find fragments and preserve surrounding source.'
       view[last] = { ...view[last], content: view[last].content + '\n\n[이미 읽은 소스 범위]\n' + readWindows.slice(-8).join('\n\n') + '\n\n' + request }
     }
     if (scopedOnly) view.push({role:'user',content:'[소스와 Figma에서 계산한 선택자 영향 범위]\n'+JSON.stringify(scopes)+'\n'+grouped+'\nconflicting=true인 선택자는 화면별 시안 색이 달라 전체 변경할 수 없다. 대상 결함의 기대 색과 일치하며 covers_all_target_screens=true인 범위를 선택하라. 한 화면만 포함하는 선택자는 공통 작업을 해결하지 못한다. '+(needsReplan?'지금은 replan으로 실패 원인과 새 선택자 범위를 정한다.':'아직 CSS 파일을 읽지 않았다면 소스 후보의 CSS를 먼저 read한다. 그 뒤 style 행동에 실제 선택자 전체를 사용한다.')})
@@ -381,7 +385,7 @@ async function codeAgent (d, ctx) {
         if (localJourney && ctx.journeyEvidence?.some(row => row.request?.length) && files.some(file => /\.(?:css|scss)$/.test(file))) throw Error('API 응답을 표시하는 데이터 바인딩의 소스를 읽고 수정하세요')
         if (a.action === 'edit_lines' && !(readRanges.get(a.file) || []).some(([first, last]) => first <= a.start && last >= a.end)) throw Error('같은 read 응답에 해당 줄 전체가 있어야 합니다')
         const changes = a.action === 'edit_batch' ? batchLineEdits(a.operations, ctx, readRanges)
-          : [a.action === 'edit_lines' ? lineEdit(a, { ...ctx, readRanges: readRanges.get(a.file) }) : anchoredEdit(a, ctx)]
+          : [a.action === 'edit_lines' ? lineEdit(a, { ...ctx, preserveAdjacent: localJourney, readRanges: readRanges.get(a.file) }) : anchoredEdit(a, ctx)]
         const norm = JSON.stringify(changes.map(e => JSON.stringify([e.file, e.range.start, e.replace])).sort())
         if(tried.has(norm))throw Error('이미 실패한 동일 수정입니다. 위치나 값을 반복하지 말고 새 근거로 재계획하세요')
         tried.add(norm);edits++

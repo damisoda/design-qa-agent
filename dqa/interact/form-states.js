@@ -66,13 +66,33 @@ function visibleFeedback () {
 function feedbackOcclusion ({ path, label }) {
   const el = document.querySelector(path)
   if (!el) return null
+  const textRects = node => {
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    return [...range.getClientRects()]
+  }
+  const visibleText = node => node.textContent.trim() &&
+    node.parentElement?.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+    !node.parentElement.closest('[aria-hidden="true"],[inert]')
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
   const lines = []
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (!node.textContent.trim()) continue
-    const range = document.createRange()
-    range.selectNodeContents(node)
-    lines.push(...range.getClientRects())
+    if (visibleText(node)) lines.push(...textRects(node))
+  }
+  const feedbackBox = el.getBoundingClientRect()
+  const scope = el.closest('[aria-modal="true"],dialog[open]') || document.body
+  const outside = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT)
+  let overlap = 0
+  for (let node = outside.nextNode(); node; node = outside.nextNode()) {
+    if (el.contains(node) || !visibleText(node)) continue
+    const box = node.parentElement.getBoundingClientRect()
+    if (box.bottom <= feedbackBox.top || box.top >= feedbackBox.bottom ||
+        box.right <= feedbackBox.left || box.left >= feedbackBox.right) continue
+    for (const other of textRects(node)) for (const line of lines) {
+      const width = Math.min(other.right, line.right) - Math.max(other.left, line.left)
+      const height = Math.min(other.bottom, line.bottom) - Math.max(other.top, line.top)
+      if (width >= 6) overlap = Math.max(overlap, height)
+    }
   }
   let covered = 0
   for (const r of lines) {
@@ -83,6 +103,7 @@ function feedbackOcclusion ({ path, label }) {
       if (hits.filter(hit => hit && !el.contains(hit)).length >= 2) covered += r.height / 2
     }
   }
+  covered = Math.max(covered, overlap)
   if (covered < 6) return null
   const b = el.getBoundingClientRect()
   const container = el.parentElement
@@ -134,8 +155,11 @@ async function probeForm (page, inventory, { run, tag, shots }) {
     const issues = []
     for (const alert of alerts.slice(0, 3)) {
       const locator = page.locator(alert.path)
-      await locator.scrollIntoViewIfNeeded({ timeout: 1200 }).catch(() => {})
-      const defect = await page.evaluate(feedbackOcclusion, alert)
+      let defect = await page.evaluate(feedbackOcclusion, alert)
+      if (!defect) {
+        await locator.scrollIntoViewIfNeeded({ timeout: 1200 }).catch(() => {})
+        defect = await page.evaluate(feedbackOcclusion, alert)
+      }
       if (!defect) continue
       if (shots) {
         const shot = path.join('shots', tag + '_form_' + issues.length + '.png')
