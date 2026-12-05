@@ -150,3 +150,36 @@ test('G1 앱이 불러온 글꼴이 기호를 직접 그리면 잡지 않는다(
   assert.deepStrictEqual(out.issues.filter((i) => i.rule === 'G1').map((i) => i.text), [])
 })
 
+
+test('placeholder contrast uses the pseudo-element opacity, font size and weight', async () => {
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+  try {
+    await page.setContent(`<style>
+      input { display:block; color:black; background:white; margin:10px; font-size:26px }
+      #dim::placeholder { color:black; opacity:.4 }
+      #small::placeholder { color:#8a8a8a; font-size:14px }
+      #large::placeholder { color:#8a8a8a; font-weight:700; font-size:20px }
+      </style><main id="root"><input id="dim" placeholder="Dim hint">
+      <input id="small" placeholder="Small hint"><input id="large" placeholder="Large hint"></main>`)
+    const scan = await page.evaluate(dqaScan, { root: '#root', final: true })
+    const labels = scan.issues.filter(issue => issue.metric === 'placeholder_contrast_x100').map(issue => issue.el.label)
+    assert.deepStrictEqual(labels.sort(), ['Dim hint', 'Small hint'])
+  } finally {
+    await page.close()
+  }
+})
+
+test('image distortion uses the layout box and distinguishes rotation from stretching', async () => {
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+  try {
+    const svg = encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40"/></svg>')
+    await page.setContent(`<main id="root"><img alt="Rotated rectangle" style="margin:24px;transform:rotate(30deg)" src="data:image/svg+xml,${svg}">
+      <img alt="Stretched rectangle" style="width:80px;height:80px" src="data:image/svg+xml,${svg}"></main>`)
+    await page.evaluate(() => Promise.all([...document.images].map(img => img.decode())))
+    const scan = await page.evaluate(dqaScan, { root: '#root', final: true })
+    const distorted = scan.issues.filter(issue => issue.metric === 'distortion_pct').map(issue => issue.el.label)
+    assert.deepStrictEqual(distorted, ['Stretched rectangle'])
+  } finally {
+    await page.close()
+  }
+})

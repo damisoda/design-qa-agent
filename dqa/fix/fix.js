@@ -459,6 +459,7 @@ async function fixRun (args, cfg) {
     }
     writeJSON(path.join(fixDir, 'before-defects.json'), before)
     const proposals = new Map(targets.map(d => [d.id, d.kind === 'journey' ? [] : [
+      ...require('../code/placeholder-context').placeholderContrastEdits(d, { srcRoot, srcDir: repoCfg.src_dir }),
       ...require('../code/form-context').formStructuralEdits(d, { srcRoot, srcDir: repoCfg.src_dir }),
       ...require('./source-edit').svgColorEdits(d,srcRoot), ...ruleEdits(d, srcRoot), ...cssRuleEdits(d, srcRoot), ...require('./struct-edits').structEdits(d, srcRoot, setDecls), ...textEdits(d, srcRoot)]]))
     const { groupTargets, designContracts, finalState, componentUsages } = require('./app-plan')
