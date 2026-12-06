@@ -18,6 +18,7 @@ const { designPass } = require('../design/pass')
 const { interactPass } = require('../interact/probe')
 const { designCss, textEdits } = require('../design/suggest')
 const { projectScripts, verifyProjectScripts } = require('./project-checks')
+const { keyboardCfg } = require('../interact/keyboard')
 const sizeEq = (a, b) => String(Array.isArray(a) ? a.join('x') : a).split('@')[0] === String(Array.isArray(b) ? b.join('x') : b).split('@')[0]
 
 // ── 스타일 키 찾기 ─────────────────────────────────────────────
@@ -394,6 +395,7 @@ async function fixRun (args, cfg) {
   const m = readJSON(path.join(runDir, 'manifest.json'))
   if (m.status === 'incomplete' || m.error || (m.failures || []).length) throw new Error('검사가 불완전해 수정 검증을 시작하지 않는다. 검사 실패를 해결한 뒤 다시 검사한다')
   if (m.exploration?.forms) cfg = { ...cfg, explore_forms: true }
+  cfg = keyboardCfg(cfg, m) // 검사 때 K2를 켰으면 수정 전후 재측정에서도 켠다(끄면 K2 결함이 재현되지 않아 수정을 시작하지 못한다)
   const original = readJSON(path.join(runDir, 'defects.json'), [])
   const head = m.targets.head
   if (head.kind === 'url') throw new Error('로컬 주소 대상은 사본을 만들 수 없어 수정 검증을 하지 않는다(빌드·저장소 대상만)')

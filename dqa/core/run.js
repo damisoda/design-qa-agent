@@ -84,7 +84,7 @@ async function check (args, cfg) {
     llm: { mode: args.llm || 'auto' }, stages: {}, failures: [], status: 'running'
   }
   if (cfg.explore_forms) m.exploration = { forms: true }
-  m.keyboard = { mode: kbMode, active: kbNative, reason: kbMode === 'off' ? '--keyboard off' : kbMode === 'native' ? '--keyboard native' : kbNative ? '소스가 React Native·Expo 앱' : t.head.src ? '네이티브 앱이 아님(웹 페이지는 --device ios의 K1을 쓴다)' : '소스 폴더가 없어 앱 종류를 모름(--src 또는 --keyboard native)', handled: [] }
+  m.keyboard = { mode: kbMode, active: kbNative, reason: kbMode === 'off' ? '--keyboard off' : kbMode === 'native' ? '--keyboard native' : kbNative ? '소스가 React Native·Expo 앱' : t.head.src ? '네이티브 앱이 아님, 웹 페이지는 --device ios의 K1을 쓴다' : '소스 폴더가 없어 앱 종류를 모름, --src나 --keyboard native를 준다', handled: [] }
   writeJSON(run.file('recipe-snapshot.json'), recipes)
   if (t.build) m.build = t.build
   if (t.local) {
