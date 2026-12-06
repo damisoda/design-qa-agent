@@ -121,6 +121,7 @@ node --test test/
 - 아이콘(벡터) 노드 짝짓기, Tailwind 클래스 수정(제안 CSS는 요청문으로만), React Native 스타일 객체의 시안 값 수정.
 - 눌러 보기 결함의 자동 수정 검증(다시 눌러 확인)은 아직 없다. 수정 요청문으로 고친다.
 - K2는 Chromium에서 키보드를 흉내 낸다. 실제 키보드의 입력 보조 막대, 한글 자판 높이 차이, 키보드 처리 라이브러리의 실제 동작은 재지 않는다. 키보드 높이는 440×956만 시뮬레이터에서 쟀고 나머지 크기는 근사값이다(설정 `keyboard.heights`로 바꾼다). 웹 페이지의 키보드 가림은 `--device ios`의 K1이 맡는다.
+- K2 수정: 수정 모델은 줄 편집 대신 `{"action":"rn_keyboard","file":...,"value":"scroll_insets|avoiding_view|scroll_wrap"}`로 방식만 고르고, 적용은 `code/keyboard-context.js`의 구조 편집이 맡는다. `scroll_insets`는 입력칸을 품은 ScrollView(감싸는 Screen 같은 컴포넌트 포함)에 `automaticallyAdjustKeyboardInsets`를 켜고, `avoiding_view`는 KeyboardAvoidingView로 감싸고, `scroll_wrap`은 절대 위치 화면을 ScrollView(minHeight)로 감싼다. 이 행동은 K2 결함에서만 열린다. 수정 검증은 고친 사본을 다시 재서 키보드만큼 줄인 화면에서 가리지 않고 처리 코드도 있을 때만 해결로 본다. 모델이 넣은 줄의 들여쓰기는 원래 줄에 맞춘다(`keepIndent`).
 - Figma REST 가져오기는 모의 응답 시험만 확인했다. 실제 Figma 데스크톱 플러그인 가져오기는 검증했다.
 
 
