@@ -59,6 +59,35 @@ async function checks (cfg) {
   return rows
 }
 
+// 사용자 화면용 진단(GET /api/doctor?profile=user). 개발용 checks와 따로 둔다.
+// 맥미니 터널, Dify 중계기, SSH 메모리, 저장소 클론처럼 이 팀 개발 환경에만 있는 항목은 넣지 않는다.
+// 행: { id, group, name, ok, detail, fix, optional, blocked_by }. optional이 참인 행은 실패해도 검사를 막지 않는다.
+async function userChecks (cfg) {
+  const rows = []
+  const add = (row) => rows.push({ optional: false, blocked_by: null, fix: '', ...row, fix: row.ok ? '' : (row.fix || '') })
+  const chrome = findChrome()
+  add({ id: 'browser', group: '화면 측정', name: '화면을 띄울 브라우저', ok: !!chrome, detail: chrome ? '찾음' : '찾지 못함', fix: '터미널에서 npx playwright install chromium-headless-shell 을 실행하세요. 브라우저를 내려받습니다.' })
+  let pw = null; try { pw = require('playwright-core/package.json').version } catch (e) {}
+  add({ id: 'driver', group: '화면 측정', name: '브라우저 제어 모듈', ok: !!pw, detail: pw ? `버전 ${pw}` : '없음', fix: 'dqa 폴더에서 npm install 을 실행하세요.' })
+  const rg = sh('rg', ['--version'])
+  add({ id: 'rg', group: '원인 찾기', name: '코드 검색 도구(ripgrep)', ok: !!rg, detail: rg ? rg.split('\n')[0] : '없음', fix: 'brew install ripgrep 으로 설치하세요. 없으면 원인 파일 후보를 찾지 못합니다.', optional: true })
+  const o = cfg.ollama || {}
+  let host = ''; try { host = new URL(o.url).hostname } catch (e) {}
+  const tags = o.url ? await getJSON(`${o.url}/api/tags`, 4000) : null
+  add({ id: 'ollama', group: '문제 설명 모델', name: '로컬 모델 서버(Ollama) 응답', ok: !!tags, detail: tags ? `${o.url} 응답함` : `${o.url || '주소 없음'} 응답 없음`, fix: 'Ollama 앱을 켜거나 터미널에서 ollama serve 를 실행하세요.', optional: true })
+  const selected = tags && (tags.models || []).find(m => m.name === o.model || m.model === o.model)
+  add({ id: 'model', group: '문제 설명 모델', name: '설명에 쓸 모델', ok: !!selected, detail: !tags ? '서버 응답을 기다림' : selected ? o.model : `${o.model} 없음`, fix: `ollama pull ${o.model} 로 모델을 받으세요.`, optional: true, blocked_by: tags ? null : 'ollama' })
+  const ps = selected ? await getJSON(`${o.url}/api/ps`, 4000) : null
+  const others = ps ? (ps.models || []).map(m => m.name).filter(n => n !== o.model) : []
+  add({ id: 'others', group: '문제 설명 모델', name: '다른 모델이 메모리를 쓰는지', ok: !!ps && !others.length, detail: !selected ? '모델 확인을 기다림' : !ps ? '확인하지 못함' : others.length ? `올라간 모델: ${others.join(', ')}` : '없음', fix: '다른 모델을 내린 뒤 다시 확인하세요(ollama stop 모델이름).', optional: true, blocked_by: selected ? null : 'model' })
+  const local = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)
+  const remote = !!(selected && (selected.remote_model || selected.remote_host))
+  add({ id: 'remote', group: '문제 설명 모델', name: '모델이 이 컴퓨터 밖에서 돌지 않는지', ok: !!selected && !remote && (local || !o.local_only), detail: !selected ? '모델 확인을 기다림' : remote ? '외부에서 추론하는 모델' : local ? '이 컴퓨터의 주소' : `원격 주소(${host})로 연결됨`, fix: remote ? '외부 추론 모델 대신 로컬 모델을 고르세요.' : '설정의 Ollama 주소를 확인하세요.', optional: true, blocked_by: selected ? null : 'model' })
+  const gh = sh('gh', ['auth', 'status'])
+  add({ id: 'github', group: 'GitHub', name: 'GitHub 로그인', ok: gh !== null, detail: gh !== null ? '로그인됨' : '로그인 안 됨 또는 gh 없음', fix: '터미널에서 gh auth login 을 실행하세요. 초안 PR을 만들 때만 필요합니다.', optional: true })
+  return rows
+}
+
 async function doctor (args, cfg) {
   if (args.hosted) return require('./hosted-check').doctorHosted(args, cfg)
   const rows = await checks(cfg)
@@ -91,4 +120,4 @@ async function up (args, cfg) {
   return ok ? 0 : 2
 }
 
-module.exports = { doctor, up, checks, portOpen }
+module.exports = { userChecks, doctor, up, checks, portOpen }

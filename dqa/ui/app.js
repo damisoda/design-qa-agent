@@ -22,6 +22,9 @@ const ICON = {
   back: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
   plus: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>'
 }
+// 서버가 엔진 기록으로 정한 결함 상태(d.status)의 표시. open은 아직 수정 시도 전이라 따로 표시하지 않는다
+const FIXSTATE = { verified: ['ok', '수정 검증됨'], combined: ['ok', '함께 적용으로 해결'], failed: ['new', '수정 실패'], not_fixed: ['plain', '수정 안 함'], unmeasured: ['unm', '측정 안 됨'] }
+const fixChip = (d) => FIXSTATE[d.status] ? `<span class="chip ${FIXSTATE[d.status][0]}" title="${esc(d.status_reason || '')}">${FIXSTATE[d.status][1]}</span>` : ''
 const STATUS = { new: '새로 생김', worsened: '악화', unchanged: '기존', improved: '줄어듦', none: '결함', accepted: '무시', resolved: '해결' }
 const swatch = (v) => /^#[0-9a-f]{6}$/i.test(String(v)) ? `<span class="sw" style="background:${v}" aria-hidden="true"></span>` : ''
 const statusChip = (st) => ({ new: 'new', worsened: 'new', none: 'warn', resolved: 'ok' }[st] || 'plain')
@@ -61,8 +64,16 @@ function envPills () {
     ${clone ? `<span class="pill" title="${esc(clone.detail)}"><span class="dot ${clone.ok ? 'ok' : 'bad'}"></span>${clone.ok ? '저장소 클론 준비됨' : '저장소 클론 없음'}</span>` : ''}
     <span class="pill muted">이 컴퓨터에서만 열림</span>`
 }
+const MARK = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19" rx="5" fill="#2340EE"/><path d="M7 16.5h10M7 16.5V7.5M7 7.5l2 0M7 12h1.6M12 16.5v-1.6M17 16.5v-2" stroke="#fff" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>'
+let USERDOC = null
+// 환경 준비 상태. 진단 결과(/api/doctor)를 읽기 전에는 '확인 중'으로만 둔다
+function readyLink () {
+  if (!USERDOC) return '<a class="ready wait" href="#/setup" id="ready-link"><span class="dot" aria-hidden="true"></span>환경 확인 중</a>'
+  const blocking = DqaSetup.blocking(USERDOC)
+  return `<a class="ready${blocking.length ? ' warn' : ''}" href="#/setup" id="ready-link"><span class="dot" aria-hidden="true"></span>${blocking.length ? `확인할 항목 ${blocking.length}개` : '검사 준비 완료'}</a>`
+}
 function topbar (left, right) {
-  return `<header class="topbar">${left || '<a class="brand" href="#/"><b>dqa</b><span>디자인 검수</span></a>'}<div class="pills">${right == null ? envPills() : right}</div></header>`
+  return `<header class="topbar">${left || `<a class="studio-mark" href="#/" aria-label="DQA 홈">${MARK}DQA<span>디자인 검수</span></a>`}<div class="pills">${right == null ? envPills() : right}</div></header>`
 }
 function progressView (id, title, events, kind) {
   return `${topbar(`<div class="headrow"><a class="iconbtn" href="#/" aria-label="검사 기록으로">${ICON.back}</a><div><div style="font-weight:600" id="ptitle">${esc(title || id)}</div><div class="muted small">${kind === 'fix' ? '코드 에이전트가 수정하고 검증하는 중' : kind === 'pr' ? 'PR 준비 중' : '검사 중'}</div></div></div>`, '')}
@@ -93,26 +104,32 @@ async function viewHome () {
   const shown = runs.filter(row => HOME_FILTER === 'all' || (HOME_FILTER === 'open'
     ? row.pending : ['verified', 'published'].includes(row.state)))
   const tabs = [['all', '전체'], ['open', '확인 필요'], ['verified', '수정 검증 완료']]
-  $('#app').innerHTML = `${topbar(null, '<a class="navlink" href="#/new">로컬 폴더로 검사</a><a class="navlink" href="#/recipes">화면 레시피</a>')}
-    <main class="history-page">
-      <header class="history-heading"><h1>검사 기록</h1><a class="btn primary big" href="#/connect">${ICON.plus}프로젝트 연결</a></header>
-      <section class="history-list" aria-label="최근 검사">
-        <div class="history-tools">
-          <div class="filters" role="group" aria-label="검사 기록 필터">${tabs.map(([key, title]) => `<button type="button" data-f="${key}" class="${key === HOME_FILTER ? 'on' : ''}" aria-pressed="${key === HOME_FILTER}">${title}</button>`).join('')}</div>
-          <span class="muted small">${shown.length}건</span>
-        </div>
-        ${shown.length ? `<ul class="history-items">${shown.map(row => {
-          const tone = row.pending ? 'warn' : ['verified', 'published', 'inspected'].includes(row.state) ? 'ok' : 'run'
+  // 상태 문구(row.label)는 서버의 최종 보고서 판정을 그대로 쓴다. 여기서는 모양만 고른다
+  const tone = { published: ['ok', 'check'], verified: ['ok', 'check'], inspected: ['ok', 'check'], attention: ['act', 'decide'], mapping: ['act', 'decide'], running: ['run', 'run'], incomplete: ['bad', 'dash'], publish_failed: ['bad', 'x'] }
+  const sources = [
+    ['#/connect', 'branch', 'GitHub 저장소와 Figma', '저장소 브랜치와 Figma 프레임을 짝지어 검사합니다. 검증된 수정은 초안 PR로 보낼 수 있습니다.', true],
+    ['#/new', 'folder', '내 컴퓨터 폴더', '작업 중인 프런트엔드 폴더를 바로 검사합니다. 검증된 수정은 확인 문구를 넣어 폴더에 적용합니다.'],
+    ['#/new?kind=url', 'search', '실행 중인 주소', '이미 띄운 화면을 검사합니다. 코드를 고치지 않고 차이와 원인 후보만 알려 줍니다.']
+  ]
+  $('#app').innerHTML = `<div class="hm2-page">${topbar(null, readyLink() + '<a class="navlink" href="#/recipes">화면 레시피</a>')}
+    <main class="hm2">
+      <header class="hm2-head"><h1>어떤 디자인을 검사할까요?</h1><p>디자인과 코드를 연결하면 DQA가 차이를 찾아 드립니다.</p></header>
+      <nav class="connect" aria-label="검사할 대상 고르기">${sources.map(([href, icon, title, hint, rec]) => `<a class="crow${rec ? ' recommend' : ''}" href="${href}"><span class="cic">${Icon(icon)}</span><span class="cbody"><span class="ct">${title}</span><span class="hint">${hint}</span></span><span class="go">${Icon('chevron')}</span></a>`).join('')}</nav>
+      <section class="recent2" aria-labelledby="recent-title">
+        <div class="recent2-head"><h2 id="recent-title">최근 검사 <span class="num">${shown.length}</span></h2>
+          <div class="filters" role="group" aria-label="검사 기록 필터">${tabs.map(([key, title]) => `<button type="button" data-f="${key}" class="${key === HOME_FILTER ? 'on' : ''}" aria-pressed="${key === HOME_FILTER}">${title}</button>`).join('')}</div></div>
+        ${shown.length ? `<ul>${shown.map(row => {
+          const [cls, icon] = tone[row.state] || ['plain', 'dash']
           const context = [when(row.started), row.screens ? `화면 ${row.screens}개` : '', row.detail && !row.detail.includes('(작업 중)') ? row.detail : ''].filter(Boolean)
-          const summary = row.found == null ? '' : `발견 ${row.found}건${row.fixed ? ` / 수정 ${row.fixed}건` : ''}`
-          return `<li class="history-row">
-            <div class="history-target"><h2>${esc(row.title)}</h2><p>${esc(context.join(' / '))}</p></div>
-            <div class="history-outcome"><span class="chip ${tone}">${esc(row.label)}</span>${summary ? `<span class="muted small">${esc(summary)}</span>` : ''}</div>
-            <a class="btn history-open" href="${esc(row.report_url)}">${row.state === 'running' ? '진행 상황' : '최종 보고서'}</a>
-          </li>`
-        }).join('')}</ul>` : `<div class="empty">${runs.length ? '이 조건에 해당하는 기록이 없습니다.' : '아직 검사 기록이 없습니다. 프로젝트를 연결하면 여기에 결과가 표시됩니다.'}</div>`}
+          const summary = row.found == null ? '' : `발견 ${row.found}건${row.fixed ? `, 수정 ${row.fixed}건` : ''}`
+          return `<li><a href="${esc(row.report_url)}" aria-label="${esc(row.title)}, ${esc(row.label)}${row.state === 'running' ? ', 진행 상황 보기' : ', 최종 보고서 보기'}">
+            <span class="ki">${Icon(row.pr ? 'branch' : 'file')}</span>
+            <span class="t">${esc(row.title)}<span class="w">${esc(context.join(', '))}</span></span>
+            <span class="s"><span class="st ${cls}">${Icon(icon)}${esc(row.label)}</span>${summary ? `<span class="n num">${esc(summary)}</span>` : ''}</span>
+            <span class="chev">${Icon('chevron')}</span></a></li>`
+        }).join('')}</ul>` : `<div class="empty">${runs.length ? '이 조건에 해당하는 기록이 없습니다.' : '아직 검사 기록이 없습니다. 위에서 검사할 대상을 고르면 결과가 여기에 쌓입니다.'}</div>`}
       </section>
-    </main>`
+    </main></div>`
   $$('[data-f]').forEach(button => { button.onclick = async () => {
     HOME_FILTER = button.dataset.f
     await viewHome()
@@ -178,7 +195,7 @@ function designPick (st) {
 }
 function viewNew () {
   if (!NS) NS = nsInit()
-  if (!DESIGNS) api('/api/designs').then(j => { DESIGNS = j.designs || []; if (location.hash === '#/new') viewNew() }).catch(() => { DESIGNS = [] })
+  if (!DESIGNS) api('/api/designs').then(j => { DESIGNS = j.designs || []; if (location.hash.startsWith('#/new')) viewNew() }).catch(() => { DESIGNS = [] })
   const st = NS
   const kinds = [['local', '작업 폴더'], ['repo', '브랜치 · PR'], ['url', '실행 중인 주소'], ['dist', '빌드 폴더']]
   const target = st.kind === 'local' ? `<label class="field">프런트 프로젝트 폴더<input data-k="local" value="${esc(st.local)}" placeholder="/Users/.../my-app" autocomplete="off" required><span class="hint">폴더의 전체 경로를 넣으세요. 사본에서 빌드하고 검사합니다.</span></label>`
@@ -222,10 +239,20 @@ function liveCards (id, j) {
 }
 async function viewLive (id, initial) {
   let inFlight = false; const hash = location.hash; const openCards = new Set()
-  $('#app').innerHTML = `${topbar(`<div class="headrow"><a class="iconbtn" href="#/" aria-label="검사 기록으로">${ICON.back}</a><b>검사 진행</b></div>`, '<span class="pill">Dify 검사</span>')}
-    <main class="wrap live-wrap"><section class="live-heading"><div><h1 id="live-title">화면을 확인하고 있습니다</h1><p id="live-message" role="status" aria-live="polite"></p></div><div class="live-controls"><span class="muted" id="live-count"></span><span class="muted" id="live-elapsed"></span><button class="btn" id="live-stop">검사 중지</button><button class="btn primary" id="see-results" hidden>검사 결과 정리 보기</button><a class="btn" href="#/">검사 기록</a></div></section>
-    ${DqaPresentation.html()}<ol class="live-stages" id="live-stages" aria-label="검사 단계"></ol><div id="live-warning" role="status"></div><div id="live-repair-status" class="repair-progress-note" hidden></div>
-    <div class="live-workbench"><div id="present-evidence" hidden></div>${DqaInspection.html()}<aside class="activity-panel" aria-label="실행 로그"><div class="activity-heading"><h2>실행 로그</h2><span class="activity-indicator" id="live-sync">연결 중</span></div><p class="hint">서버에 기록된 작업을 순서대로 보여줍니다.</p><label class="log-follow"><input type="checkbox" id="live-log-follow" checked> 최신 기록 따라가기</label><ol class="events" id="ev"></ol><details id="live-model-panel" open hidden><summary>모델 도구 호출</summary><pre id="live-model-actions"></pre></details></aside></div><section id="live-priority" class="live-priority" aria-label="먼저 확인할 문제"></section><section class="live-findings"><div class="titlerow"><h2 class="h2" id="live-findings-title">발견한 항목</h2><span class="chip warn" id="live-found"></span></div><p class="hint" id="live-provisional"></p><div id="live-cards"></div></section>
+  $('#app').innerHTML = `${topbar(`<div class="headrow"><a class="iconbtn" href="#/" aria-label="검사 기록으로">${ICON.back}</a><b>검사 진행</b></div>`, '')}
+    <main class="run2 live-wrap"><section class="run2-head"><div class="run2-title"><h1 id="live-title">화면을 확인하고 있습니다</h1><p id="live-message" role="status" aria-live="polite"></p></div><div class="live-controls"><span class="muted num" id="live-count"></span><span class="muted num" id="live-elapsed"></span><button class="btn" id="live-stop">검사 중지</button><button class="btn primary" id="see-results" hidden>검사 결과 정리 보기</button></div></section>
+    <ol class="phases" id="live-phases" aria-label="검사 단계"></ol>
+    <div id="live-warning" role="status"></div><div id="live-repair-status" class="repair-progress-note" hidden></div>
+    <div class="run2-grid">
+      <div class="run2-main"><div id="present-evidence" hidden></div>${DqaInspection.html()}</div>
+      <aside class="run2-side" aria-label="발견한 문제와 기록">
+        <section id="live-priority" class="live-priority" aria-label="먼저 확인할 문제"></section>
+        <section class="live-findings"><div class="titlerow"><h2 class="h2" id="live-findings-title">발견한 항목</h2><span class="chip warn" id="live-found"></span></div><p class="hint" id="live-provisional"></p><div id="live-cards"></div></section>
+        <details class="side-fold"><summary>세부 단계</summary><ol class="live-stages" id="live-stages" aria-label="세부 단계"></ol></details>
+        <details class="side-fold activity-panel" aria-label="실행 로그"><summary>실행 기록 <span class="activity-indicator" id="live-sync">연결 중</span></summary><p class="hint">서버에 기록된 작업을 순서대로 보여줍니다.</p><label class="log-follow"><input type="checkbox" id="live-log-follow" checked> 최신 기록 따라가기</label><ol class="events" id="ev"></ol><details id="live-model-panel" open hidden><summary>모델 도구 호출</summary><pre id="live-model-actions"></pre></details></details>
+        <details class="side-fold"><summary>발표 순서</summary>${DqaPresentation.html()}</details>
+      </aside>
+    </div>
     </main>`
   if (inspectionView) inspectionView.close()
   inspectionView = DqaInspection.mount(id, api, file, toast)
@@ -249,7 +276,8 @@ async function viewLive (id, initial) {
     const checkSeconds = j.pipeline?.finished_at ? (Date.parse(j.pipeline.finished_at) - Date.parse(j.pipeline.started_at)) / 1000 : info.elapsed
     const rp = repair?.fix_pipeline
     const repairSeconds = rp?.started_at ? ((rp.finished_at ? Date.parse(rp.finished_at) : Date.now()) - Date.parse(rp.started_at)) / 1000 : null
-    $('#live-elapsed').textContent = `검사 ${dur(checkSeconds)}${repairSeconds === null ? '' : ' · 수정 ' + dur(repairSeconds)}`
+    $('#live-elapsed').textContent = !j.running && !j.pipeline?.finished_at ? '' : `검사 ${dur(checkSeconds)}${repairSeconds === null ? '' : ' · 수정 ' + dur(repairSeconds)}`
+    $('#live-phases').innerHTML = DqaState.phases(info, repair, { autofix: j.manifest?.autofix, running: !!j.running }).map(ph => `<li class="${ph.status}"><span class="bar"><i style="width:${Math.round(ph.ratio * 100)}%"></i></span><span class="pl">${ph.status === 'done' ? Icon('check') : ph.status === 'failed' ? Icon('x') : ph.status === 'skipped' ? Icon('dash') : ''}${esc(ph.label)}${ph.count && ph.status === 'now' ? ` <span class="num">${esc(ph.count)}</span>` : ''}${ph.status === 'skipped' ? ' <span class="muted">생략</span>' : ph.status === 'failed' ? ' <span class="muted">실패</span>' : ''}</span></li>`).join('')
     $('#live-stages').innerHTML = info.stages.map(v => `<li class="${esc(v.status)}"><span class="stage-dot" aria-hidden="true"></span><b>${esc(v.label)}</b><span class="small">${esc(v.text)}</span></li>`).join('')
     $('#live-count').textContent = info.total ? `크기 측정 ${info.done}/${info.total}${info.failed ? ` · 실패 ${info.failed}` : ''}` : '크기 확인 중'
     $('#see-results').hidden = j.running || !j.manifest.summary
@@ -267,7 +295,7 @@ async function viewLive (id, initial) {
     const terminal = !j.running
     $('#live-stop').hidden = terminal
     const failed = terminal && (!j.manifest.summary || p.state !== 'succeeded' || (repair?.fix_pipeline && repair.fix_pipeline.state !== 'succeeded'))
-    $('#live-warning').innerHTML = failed ? `<div class="banner">${esc(repair?.fix_pipeline?.error || p.error || j.manifest.error || info.message)}<span>완료한 측정은 아래에 남아 있습니다.</span><a class="btn sm" href="#/new">다시 검사</a></div>` : ''
+    $('#live-warning').innerHTML = failed ? `<div class="banner warn" role="status">${esc(repair?.fix_pipeline?.error || p.error || j.manifest.error || info.message)}<span>완료한 측정은 아래에 남아 있습니다.</span><a class="btn sm" href="#/new">다시 검사</a></div>` : ''
     const log = $('#ev'); const previousTop = log.scrollTop; const logHtml = eventsHtml(j.events)
     if (log.innerHTML !== logHtml) { log.innerHTML = logHtml; log.scrollTop = $('#live-log-follow').checked ? log.scrollHeight : previousTop }
     $('#live-sync').textContent = j.running ? '수신 중 · ' + new Date().toLocaleTimeString('ko-KR', { hour12: false }) : '저장된 실행 기록'
@@ -279,7 +307,7 @@ async function viewLive (id, initial) {
   }
   $('#live-log-follow').onchange = () => { if ($('#live-log-follow').checked) $('#ev').scrollTop = $('#ev').scrollHeight; if ($('#live-model-actions')) $('#live-model-actions').scrollTop = $('#live-model-actions').scrollHeight }
   $('#live-stop').onclick = async () => { const b = $('#live-stop'); b.disabled = true; b.textContent = '중지 요청 중'; try { await api('/api/stop', { run_id: id }) } catch (e) { toast(e.message); b.disabled = false } }
-  const tick = async () => { if (inFlight || location.hash !== hash) return; inFlight = true; try { const j = await api(`/api/runs/${id}/live`); if (j.pipeline?.state === 'succeeded') j.repair = await api(`/api/runs/${id}`); update(j) } catch (e) { if ($('#live-warning')) $('#live-warning').textContent = '연결이 잠시 끊겼습니다. 마지막으로 받은 결과를 표시하며 다시 연결합니다.'; if ($('#live-sync')) { $('#live-sync').textContent = '재연결 중'; $('#live-sync').classList.remove('is-live') } } finally { inFlight = false } }
+  const tick = async () => { if (inFlight || location.hash !== hash) return; inFlight = true; try { const j = await api(`/api/runs/${id}/live`); if (!j.running || j.pipeline?.state === 'succeeded') j.repair = await api(`/api/runs/${id}`); update(j) } catch (e) { console.error('live update', e); if ($('#live-warning')) $('#live-warning').textContent = '연결이 잠시 끊겼습니다. 마지막으로 받은 결과를 표시하며 다시 연결합니다.'; if ($('#live-sync')) { $('#live-sync').textContent = '재연결 중'; $('#live-sync').classList.remove('is-live') } } finally { inFlight = false } }
   clearInterval(timer); timer = setInterval(tick, 1000); await tick()
 }
 
@@ -300,6 +328,7 @@ async function viewReview (id) {
   const m = j.manifest
   if (!m) { $('#app').innerHTML = `${topbar()}<div class="empty">실행을 찾지 못했습니다.</div>`; return }
   if ((j.running && (!j.manifest.pipeline || j.manifest.pipeline.state === 'running') && !['fix', 'pr'].includes(j.job)) || (!m.summary && m.pipeline)) return viewLive(id, j)
+  if ((j.defects || []).length && !(j.running && ['fix', 'pr'].includes(j.job))) return DqaResults.mount($('#app'), id, j, acc, { esc, file, api, toast, copy, dur, measuredBox, inspectionRecords, focusIssueInFigma, DqaTriage, DqaState, reload: () => viewReview(id) })
   const defects = [...(j.defects || [])].sort((a, b) => DqaTriage.compare(a, b, stOf))
   const rv = RV[id] || (RV[id] = { sel: 0, mode: 'side', size: null, alpha: 50, focus: false, filter: 'open' })
   if (rv.sel >= defects.length) rv.sel = 0
@@ -314,7 +343,7 @@ async function viewReview (id) {
   const canFix = !DqaState.incomplete(m) && (j.fixable ? j.fixable.ok : m.targets.head.kind !== 'url')
   const fixOf = (d) => j.fix && j.fix.items && j.fix.items.find((x) => x.defect_id === d.id || x.target_ids?.includes(d.id))
   const header = `<div class="headrow"><a class="iconbtn" href="#/" aria-label="검사 기록으로">${ICON.back}</a><div style="min-width:0"><div style="font-weight:600">${esc(m.title)}</div><div class="muted small">크기 ${(m.sizes || []).length}개 · ${esc(dur(m.pipeline && m.pipeline.total_sec != null ? m.pipeline.total_sec : m.total_sec))} · ${DqaState.incomplete(m) ? '일부 미측정' : '검사 완료'}</div></div></div>`
-  const headRight = `<a class="btn" href="/reports/${esc(id)}">최종 보고서</a><a class="btn" href="#/runs/${esc(id)}/inspect">요소 검사 기록</a><span class="mono small muted">결함 ${defects.length}건</span>${j.fix ? `<a class="btn" href="#/runs/${esc(id)}/fix">수정 · PR 보기</a>` : ''}${canFix && live.length && !j.running ? '<button class="btn" id="fixall">코드 수정·재검증</button>' : ''}`
+  const headRight = `<a class="btn" href="/reports/${esc(id)}">최종 보고서</a><a class="btn" href="#/runs/${esc(id)}/inspect">요소 검사 기록</a><span class="mono small muted">결함 ${defects.length}건</span>${j.fix ? `<a class="btn" href="#/runs/${esc(id)}/fix">수정 · PR 보기</a>` : ''}${canFix && live.length && !j.running && !j.fix ? '<button class="btn" id="fixall">코드 수정·재검증</button>' : ''}`
   const pipelineNote = m.pipeline && ['failed', 'timeout', 'cancelled'].includes(m.pipeline.state) ? `<div class="banner" role="status">문제 설명을 완료하지 못했습니다. 화면 측정 결과는 확인할 수 있습니다. ${esc(m.pipeline.error || '')}<button class="btn sm" id="retry-report">Dify에서 설명 다시 요청</button></div>` : m.pipeline && m.pipeline.report === 'skipped' ? `<div class="banner">문제 설명 생성은 생략했습니다. ${esc(m.pipeline.reason || '')}<button class="btn sm" id="retry-report">Dify에서 설명 다시 요청</button></div>` : ''
   const banner = pipelineNote + (DqaState.incomplete(m) ? `<div class="banner" role="alert">검사 불완전: 측정 실패가 있어 결함 없음·해결 여부를 확정하지 않습니다. 실패 내용을 확인하고 다시 검사하세요.</div>` : j.running ? `<div class="banner" role="status"><span id="bmsg">코드 에이전트가 수정하고 검증하는 중</span><a class="btn sm" href="#/runs/${esc(id)}/fix">진행 보기</a></div>` : '')
   if (!cur && defects.length) { rv.filter = 'all'; rv.sel = 0; return viewReview(id) }
@@ -393,14 +422,14 @@ async function viewReview (id) {
       <div class="queue-filters" role="group" aria-label="문제 범위">${[['open', '우선 확인'], ['all', '전체'], ...(summary.accepted ? [['accepted', '제외한 항목']] : [])].map(([k, text]) => `<button type="button" data-queue-filter="${k}" aria-pressed="${rv.filter === k}">${text}</button>`).join('')}</div>
       <p class="hint queue-order">심각도 높은 문제부터 · 같은 심각도에서는 동작 먼저</p>
       ${shown.map(({ d, i }) => `<button type="button" class="qitem ${i === rv.sel ? 'on' : ''}" data-sel="${i}" aria-current="${i === rv.sel}">
-        <span class="meta"><span class="issue-index">${i + 1}</span><span class="priority-tag ${DqaTriage.priority(d).tone}">${esc(DqaTriage.priority(d).label)}</span><span class="small muted">${esc(DqaTriage.group(d))} · ${esc(STATUS[stOf(d)])}</span></span>
+        <span class="meta"><span class="issue-index">${i + 1}</span><span class="priority-tag ${DqaTriage.priority(d).tone}">${esc(DqaTriage.priority(d).label)}</span><span class="small muted">${esc(DqaTriage.group(d))} · ${esc(STATUS[stOf(d)])}</span>${fixChip(d)}</span>
         <b>${esc((d.labels || []).slice(0, 2).join(', '))}</b><span class="queue-problem">${esc(DqaTriage.title(d))}</span>
         <span class="muted small">${(d.widths || []).length}개 크기에서 발견</span>
       </button>`).join('')}
       <div class="keys" aria-label="단축키"><kbd>J / K</kbd><span>다음 · 이전 결함</span><kbd>1 2 3</kbd><span>나란히 · 겹쳐 · 차이만</span>${canFix ? '<kbd>F</kbd><span>사본에서 수정안 검증</span>' : ''}<kbd>I</kbd><span>의도된 차이로 제외</span></div>
     </nav>
     <section class="card viewer" aria-label="화면 비교">
-      <div class="selected-issue"><div class="selected-meta"><span class="issue-index">${rv.sel + 1}</span><span class="priority-tag ${DqaTriage.priority(cur).tone}">${esc(DqaTriage.priority(cur).label)}</span><span>${esc((cur.labels || []).join(', '))}</span></div><h2>${esc(DqaTriage.title(cur))}</h2>${DqaTriage.outcomes(cur, rv.size).length ? '' : `<p>${esc(DqaTriage.fact(cur, rv.size))}</p>`}</div>
+      <div class="selected-issue"><div class="selected-meta"><span class="issue-index">${rv.sel + 1}</span><span class="priority-tag ${DqaTriage.priority(cur).tone}">${esc(DqaTriage.priority(cur).label)}</span><span>${esc((cur.labels || []).join(', '))}</span>${fixChip(cur)}</div>${cur.status_reason && ['failed', 'not_fixed', 'unmeasured'].includes(cur.status) ? `<p class="status-reason">${esc(FIXSTATE[cur.status][1])}: ${esc(String(cur.status_reason).replace(/^수정 실패:\s*/, ''))}</p>` : ''}<h2>${esc(DqaTriage.title(cur))}</h2>${DqaTriage.outcomes(cur, rv.size).length ? '' : `<p>${esc(DqaTriage.fact(cur, rv.size))}</p>`}</div>
 
       <div class="evidence-toolbar"><div class="seg" role="group" aria-label="비교 범위"><button type="button" id="show-focus" aria-pressed="${rv.focus && rv.mode === 'side'}" ${focusAvailable ? '' : 'disabled'}>문제 부분 확대</button><button type="button" id="show-context" aria-pressed="${!rv.focus || rv.mode !== 'side'}">전체 화면</button></div>${pair ? '<button class="btn sm" type="button" id="review-figma-focus">Figma에서 요소 보기</button>' : ''}</div>
       <div class="vtools">
@@ -414,7 +443,7 @@ async function viewReview (id) {
     <aside class="side" aria-label="문제 정의와 원인">
       <div class="actions">
         ${cur.brief ? `<div class="brief"><button type="button" class="btn primary big" id="copybrief" title="${esc(cur.brief)}">이 문제의 수정 요청 복사</button><span class="muted small">요소·시안 값·제안 CSS·원인 파일을 한 덩어리로 복사합니다. Cursor·Claude Code 같은 도구에 그대로 붙여 넣으세요.</span></div>` : ''}
-        ${canFix ? (fx && (fx.verified !== null || fx.resolved_by_combined) ? `<a class="btn primary big" href="#/runs/${esc(id)}/fix">수정안과 PR 보기</a>` : `<button type="button" class="btn big" id="fixone" ${j.running || stOf(cur) === 'accepted' ? 'disabled' : ''}>사본에서 수정안 검증</button>`) : `<p class="muted small" style="margin:0">${esc((j.fixable && j.fixable.reason) || '로컬 주소 대상은 사본을 만들 수 없어 코드 에이전트 수정을 하지 않습니다. 원인 파일을 직접 고치세요.')}</p>`}
+        ${canFix ? (fx && (fx.verified !== null || fx.resolved_by_combined) ? `<a class="btn primary big" href="#/runs/${esc(id)}/fix">수정안과 PR 보기</a>` : (j.fix ? `<p class="muted small refix-note" style="margin:0">이 검사에는 이미 수정과 검증 기록이 있어 다시 고칠 수 없습니다. 다시 고치면 기존 기록을 덮어쓰기 때문입니다. 새로 검사한 뒤 고쳐 주세요.</p>` : `<button type="button" class="btn big" id="fixone" ${j.running || stOf(cur) === 'accepted' ? 'disabled' : ''}>사본에서 수정안 검증</button>`)) : `<p class="muted small" style="margin:0">${esc((j.fixable && j.fixable.reason) || '로컬 주소 대상은 사본을 만들 수 없어 코드 에이전트 수정을 하지 않습니다. 원인 파일을 직접 고치세요.')}</p>`}
         <div class="two">${stOf(cur) === 'accepted' ? '<button type="button" class="btn big" id="unaccept">무시 해제</button>' : '<button type="button" class="btn big" id="accept">의도된 차이로 제외</button>'}<button type="button" class="btn big" id="nextd">다음 결함</button></div>
       </div>
 
@@ -441,6 +470,7 @@ async function viewReview (id) {
   </div>
   <div class="more">${moreHtml(id, j, m)}</div>`
 
+  DqaPanels.mount($('.priority-review'), { count: shown.length })
   const go = (i) => { const allowed = shown.map(x => x.i); rv.sel = allowed.includes(i) ? i : i < rv.sel ? [...allowed].reverse().find(n => n <= i) ?? allowed.at(-1) ?? 0 : allowed.find(n => n >= i) ?? allowed[0] ?? 0; rv.size = null; viewReview(id) }
   $$('[data-queue-filter]').forEach(b => { b.onclick = () => { rv.filter = b.dataset.queueFilter; rv.sel = 0; rv.size = null; viewReview(id) } })
   $('#show-focus').onclick = () => { rv.focus = true; rv.mode = 'side'; viewReview(id) }
@@ -535,107 +565,13 @@ async function viewFix (id) {
     }
     return
   }
-  const items = f.items
-  const sel = Math.min(FIXSEL[id] || 0, Math.max(0, items.length - 1))
-  const it = items[sel] || { attempts: [], trail: [], labels: [] }
-  const d = (j.defects || []).find((x) => x.id === it.defect_id) || { widths: [] }
-  const resultOf = (x) => x.skipped ? ['plain', '고치지 않음'] : x.verified !== null ? ['ok', '검증됨'] : x.resolved_by_combined ? ['ok', '함께 사라짐'] : ['warn', '사람 확인']
-  const verifiedCombined = DqaState.validCombined(f.combined)
-  const afterList = (verifiedCombined && f.combined.after) || []
-  const unit = (w) => w.metric === 'lines' ? '줄' : w.metric === 'height_ratio' ? '배' : /_pct$/.test(w.metric || '') ? '%' : 'px'
-  const afterOf = (w) => {
-    if (!verifiedCombined) return '—'
-    const a = afterList.find((x) => x.id === d.id)
-    const zero = w.metric === 'lines' ? '1줄' : `0${unit(w)}`
-    if (!a) return '미검출'
-    const hitw = (a.widths || []).find((sz) => sz.startsWith(`${w.w}x${w.h}:`))
-    return hitw ? `${hitw.split(':')[1]}${unit(w)}` : '미검출'
-  }
-  const patch = (j.fix_patch || '').split('\n').map((l) => l.startsWith('+') && !l.startsWith('+++') ? `<span class="add">${esc(l)}</span>` : l.startsWith('-') && !l.startsWith('---') ? `<span class="del">${esc(l)}</span>` : l.startsWith('@@') ? `<span class="hunk">${esc(l)}</span>` : esc(l)).join('\n')
-  const pr = j.pr
-  const isRepo = m.targets.head.kind === 'repo'
-  const isLocal = !!m.local
-  const ap = j.apply
-  const checks = pr ? [['수정 브랜치 만들기', pr.branch, true], ['패치 적용', '검증된 수정 전부', !!pr.commit], ...(pr.checks || []).map((k) => [k.name, k.ok ? '통과' : k.note, k.ok]), ['커밋', pr.commit ? `${pr.commit.slice(0, 8)} · ${pr.title || ''}` : '아직', !!pr.commit]] : []
-  const ready = !!(pr && pr.commit && (pr.checks || []).every((k) => k.ok) && !pr.pushed)
-  $('#app').innerHTML = `${topbar(header, right)}
-  ${j.task_error?.kind === 'fix' ? `<div class="banner" role="alert">최근 수정 실행 실패: ${esc(j.task_error.error)}</div>` : ''}
-  ${f.combined && !verifiedCombined ? '<div class="banner" role="alert">수정 묶음 검증이 통과하지 않았습니다. 이 패치는 적용할 수 없습니다.</div>' : ''}
-  ${f.app_plan ? `<section class="card pad"><h2>앱 공통 컴포넌트 수정</h2><p>${f.app_plan.tasks.length}개 공통 작업 · ${f.app_plan.screens.length}화면 회귀검증 · ${f.app_plan.status === 'complete' ? '전체 완료' : '진행 중 또는 일부 완료'}</p><a href="${file(id, 'fix/app-plan.json')}" target="_blank">재계획·회귀검증 기록</a></section>` : ''}
-  ${DqaRepair.render({ id, comparison: j.fix_comparison, selected: FIXFRAME[id], defect: d, defects: (j.defects || []).filter(x => (it.target_ids || [it.defect_id]).includes(x.id)), number: sel + 1, pipeline: j.fix_pipeline }, esc, file)}
-  <div class="fixpage">
-    <main class="fixmain">
-      <div class="tabs" role="tablist" aria-label="결함">${items.map((x, i) => { const [k, l] = resultOf(x); return `<button type="button" role="tab" data-tab="${i}" class="${i === sel ? 'on' : ''}" aria-selected="${i === sel}">${esc(x.rule)} ${esc(x.labels.slice(0, 2).join(', '))} <span class="chip ${k}">${l}</span></button>` }).join('')}</div>
-      <section class="card pad stack">
-        <div><div class="label">받은 문제 정의(보고서 에이전트)</div><p style="margin:2px 0 0">${it.problem ? `${esc(it.problem.problem)} <span class="muted">원본(기대): ${esc(it.problem.expected)}</span>` : '<span class="muted">문제 정의 없이 측정·진단 사실만 받았습니다.</span>'}</p></div>
-        ${it.skipped ? `<p class="muted" style="margin:0">${esc(it.skipped)}</p>` : ''}
-        <h2 class="h2">에이전트 행동</h2>
-        <ol class="timeline">${(it.trail || []).map((t) => `<li><span class="n">${esc(t.step)}</span><b>${esc(t.action)}</b><span style="min-width:0">${t.detail ? `<code>${esc(t.detail)}</code>` : ''}<span class="note">${esc(t.result)}</span></span><span class="chip ${kindOf(t.result)}">${kindOf(t.result) === 'ok' ? '통과' : kindOf(t.result) === 'warn' ? '되돌림' : '확인'}</span></li>`).join('') || '<li><span></span><span class="muted">행동 기록 없음</span></li>'}</ol>
-        ${it.verified !== null && it.attempts && it.attempts[it.verified] ? `<div><div class="label">채택된 수정의 이유</div><p style="margin:2px 0 0">${esc(it.attempts[it.verified].edits[0].why || '')}</p></div>` : ''}
-      </section>
-      <section class="card pad stack"><h2 class="h2">수정 전 · 후 측정 <span class="muted" style="font-weight:400">${f.combined ? '검증된 수정을 함께 적용한 결과' : ''}</span></h2>
-        <div class="tablewrap"><table class="t" style="min-width:480px"><thead><tr><th>크기</th><th>수정 전</th><th>수정 후</th><th>다른 결함</th></tr></thead><tbody>
-        ${d.widths.map((w) => `<tr><td class="mono">${esc(`${w.w}×${w.h}`)}</td><td class="mono" style="color:var(--new-ink)">${d.kind ? esc(w.text) : esc(w.px) + unit(w)}</td><td class="mono" style="color:var(--ok-ink);font-weight:600">${esc(afterOf(w))}</td><td class="muted">${f.combined && (f.combined.regress || []).length ? esc(f.combined.regress.map((g) => `${g.rule} ${g.labels.join('·')}`).join(', ')) : '없음'}</td></tr>`).join('')}
-        </tbody></table></div></section>
-      <section class="card pad stack">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h2 class="h2">수정 코드</h2><div class="pills">${j.fix_patch ? `<button class="btn sm" type="button" id="copypatch">복사</button><a class="btn sm" href="${esc(file(id, 'fix/fix_all.patch'))}" download>내려받기</a>` : ''}<a class="btn sm" href="${esc(file(id, 'fix/fix_report.md'))}" target="_blank" rel="noopener">수정 보고서</a></div></div>
-        ${verifiedCombined ? `<p class="small">검증된 수정 파일: ${[...new Set(f.combined.edits.map(e => e.file))].map(rel => `<a href="${esc(file(id, 'fix/source/' + rel))}" download>${esc(rel)}</a>`).join(' · ')}</p>` : ''}
-        ${j.fix_patch ? `<pre class="patch">${patch}</pre><p class="hint">직접 적용할 때: <code>git apply fix_all.patch</code></p>` : '<p class="muted" style="margin:0">검증을 통과한 수정이 없습니다.</p>'}
-      </section>
-    </main>
-    <aside class="prside" aria-labelledby="pr-h">
-      ${isLocal ? `<section class="card pad stack">
-        <h2 id="pr-h" class="h2" style="font-size:15px">작업 폴더에 적용</h2>
-        <p class="muted small" style="margin:0;word-break:break-all">${esc(m.local.project)}</p>
-        ${!j.fix_patch ? '<p class="muted" style="margin:0">검증된 수정이 있어야 적용할 수 있습니다.</p>' : ap && !ap.undone ? `<p style="margin:0">${esc(ap.label)}을 적용했습니다(${esc(new Date(ap.at).toLocaleString('ko-KR', { hour12: false }))}). 파일 ${ap.files.length}개: ${esc(ap.files.map((x) => x.file).join(', '))}</p>
-          <p class="hint">변경 내용은 작업 폴더에서 <code>git diff</code>로 확인하세요. 적용 뒤 다시 검사하면 결함이 사라졌는지 볼 수 있습니다.</p>
-          <label class="field" style="font-size:13px">되돌리려면 확인 문구<input id="undotxt" type="text" placeholder="되돌리기" autocomplete="off"></label>
-          <button class="btn big" type="button" id="undo" disabled>적용 되돌리기</button>` : `<p class="muted" style="margin:0">검증된 수정을 작업 폴더의 파일에 그대로 넣습니다. 검사한 뒤에 그 파일을 고쳤다면 적용하지 않습니다. 원래 파일은 실행 기록에 남겨 되돌릴 수 있습니다.</p>
-          ${ap && ap.undone ? '<p class="hint">이전 적용은 되돌렸습니다.</p>' : ''}
-          <label class="field" style="font-size:13px">확인 문구<input id="applytxt" type="text" placeholder="적용" autocomplete="off"></label>
-          <button class="btn primary big" type="button" id="apply" disabled>작업 폴더에 적용</button>`}
-      </section>` : `<section class="card pad stack">
-        <h2 id="pr-h" class="h2" style="font-size:15px">초안 PR</h2>
-        ${!isRepo ? '<p class="muted" style="margin:0">빌드 이름으로 검사한 실행이라 어느 브랜치로 보낼지 모릅니다. 패치를 내려받아 적용하거나, 브랜치·PR로 다시 검사하세요.</p>' : !j.fix_patch ? '<p class="muted" style="margin:0">검증된 수정이 있어야 PR을 준비할 수 있습니다.</p>' : `
-          ${pr ? `<ol class="checklist">${checks.map(([l, n, ok]) => `<li><span class="mark ${ok ? 'ok' : 'bad'}" aria-hidden="true">${ok ? '✓' : '!'}</span><span><span style="font-weight:500">${esc(l)}</span><span class="muted small" style="display:block">${esc(n)}</span></span></li>`).join('')}</ol>` : '<p class="muted" style="margin:0">독립 클론 안에 수정 브랜치를 만들고, 패치를 적용하고, 타입 검사·테스트를 돌린 뒤 커밋합니다. 아직 아무것도 올리지 않습니다.</p>'}
-          <label class="field">PR이 향할 브랜치<input id="onto" type="text" value="${esc((pr && pr.base) || (m.build && m.build.ref_name) || '')}" placeholder="예: develop"></label>
-          <button class="btn big" type="button" id="prep">${pr ? 'PR 다시 준비' : 'PR 준비(로컬)'}</button>
-          ${j.pr_body ? `<details><summary class="muted">PR 본문 미리 보기(팀 PR 양식)</summary><textarea class="copy" readonly aria-label="PR 본문">${esc(j.pr_body)}</textarea></details>` : ''}`}
-      </section>`}
-      ${!isLocal && isRepo && pr && pr.commit ? (pr.pushed ? `<section class="confirm done"><h2 class="h2">초안 PR을 올렸습니다</h2><p style="margin:0">${esc(pr.branch)} → ${esc(pr.base)}${pr.url ? ` · <a href="${esc(pr.url)}" target="_blank" rel="noopener">${esc(pr.url)}</a>` : ''}</p><p class="small" style="margin:0">리뷰어 지정과 병합은 팀 규칙대로 직접 합니다.</p></section>`
-        : `<section class="confirm"><h2 class="h2">팀 저장소에 올리기</h2><p style="margin:0;font-size:13px;color:var(--ink-2)">수정 브랜치를 올리고 초안 PR을 만듭니다. 병합은 하지 않습니다. 진행하려면 아래 칸에 <b>PR 올리기</b>를 그대로 입력하세요.</p>
-          <label class="field" style="font-size:13px">확인 문구<input id="confirmtxt" type="text" placeholder="PR 올리기" autocomplete="off"></label>
-          <button class="btn primary big" type="button" id="push" disabled>초안 PR 올리기</button>${ready ? '' : '<p class="err">프로젝트 검사가 실패해 올릴 수 없습니다.</p>'}</section>`) : ''}
-    </aside>
-  </div>`
-  $$('[data-tab]').forEach((b) => { b.onclick = () => { FIXSEL[id] = Number(b.dataset.tab)
-    const selected = items[FIXSEL[id]]; const issue = j.defects.find(d => d.id === selected?.defect_id)
-    const at = (j.fix_comparison?.frames || []).findIndex(frame => frame.screen === issue?.screen && issue.widths.some(w => `${w.w}x${w.h}` === frame.size && (w.scroll_y || 0) === frame.scroll_y))
-    if (at >= 0) FIXFRAME[id] = at
-    viewFix(id) } })
-  if ($('#repair-frame')) $('#repair-frame').onchange = e => { FIXFRAME[id] = Number(e.target.value); viewFix(id) }
-  if ($('#copypatch')) $('#copypatch').onclick = () => copy(j.fix_patch)
-  if ($('#prep')) $('#prep').onclick = async () => { try { await api('/api/pr', { run_id: id, onto: $('#onto').value.trim() || undefined }); viewFix(id) } catch (err) { toast(err.message) } }
-  const at = $('#applytxt'); const ab = $('#apply')
-  if (at && ab) {
-    at.oninput = () => { ab.disabled = !verifiedCombined || at.value.trim() !== '적용' }
-    ab.onclick = async () => { try { const r = await api('/api/apply', { run_id: id, confirm: at.value.trim() }); toast(r.applied ? `적용했습니다: 파일 ${r.files.length}개` : '적용하지 않았습니다'); viewFix(id) } catch (err) { toast(err.message) } }
-  }
-  const ut = $('#undotxt'); const ub = $('#undo')
-  if (ut && ub) {
-    ut.oninput = () => { ub.disabled = ut.value.trim() !== '되돌리기' }
-    ub.onclick = async () => { try { await api('/api/apply', { run_id: id, undo: true, confirm: ut.value.trim() }); toast('되돌렸습니다'); viewFix(id) } catch (err) { toast(err.message) } }
-  }
-  const ct = $('#confirmtxt'); const pb = $('#push')
-  if (ct && pb) {
-    ct.oninput = () => { pb.disabled = !(ready && ct.value.trim() === 'PR 올리기') }
-    pb.onclick = async () => { try { await api('/api/pr', { run_id: id, onto: $('#onto').value.trim() || undefined, push: true, confirm: ct.value.trim() }); viewFix(id) } catch (err) { toast(err.message) } }
-  }
+  const acc = await api('/api/accept').catch(() => [])
+  return DqaApprove.mount($('#app'), id, j, acc, { esc, file, api, toast, copy, DqaTriage, DqaState, reload: () => viewFix(id) })
 }
 
 // ── 라우터 ──────────────────────────────────────────────
 async function route () {
-  reviewRequest++; clearInterval(timer); DqaFigma.close(); DqaLinkedReview.close(); if (inspectionView) { inspectionView.close(); inspectionView = null } document.onkeydown = null
+  reviewRequest++; clearInterval(timer); DqaFigma.close(); DqaLinkedReview.close(); if (inspectionView) { inspectionView.close(); inspectionView = null } document.onkeydown = null; window.onresize = null
   const h = location.hash || '#/'
   let m
   try {
@@ -646,18 +582,23 @@ async function route () {
       $('#app').innerHTML = `${topbar(null, '<a class="btn sm" href="#/">검사 기록</a>')}<div id="linked-page"></div>`
       return DqaLinkedReview.mount($('#linked-page'), api, esc)
     }
-    if (h === '#/new') return viewNew()
+    if (h === '#/new' || h === '#/new?kind=url') { if (h.endsWith('kind=url') && !NS) { NS = nsInit(); NS.kind = 'url'; NS.advanced = true } return viewNew() }
+    if (h === '#/setup') {
+      $('#app').innerHTML = `${topbar(null, '<a class="navlink" href="#/">처음으로</a>')}${DqaSetup.html()}`
+      return DqaSetup.mount(api, rows => { USERDOC = rows })
+    }
     if (h === '#/recipes') return viewRecipes()
     return await viewHome()
   } catch (e) { $('#app').innerHTML = `${topbar()}<div class="empty">${esc(e.message)}</div>` }
 }
 $('#lightbox').onclick = () => { $('#lightbox').hidden = true }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#lightbox').hidden = true })
-window.addEventListener('hashchange', () => { if (location.hash !== '#/new') NS = null; route() })
+window.addEventListener('hashchange', () => { if (!location.hash.startsWith('#/new')) NS = null; route() })
 ;(async () => {
   if (document.body.hasAttribute('data-hosted')) return DqaLinkedReview.mount($('#app'), api, esc)
   OPT = await api('/api/options')
   await route()
+  api('/api/doctor?profile=user').then(rows => { USERDOC = rows; const r = $('#ready-link'); if (r) r.outerHTML = readyLink() }).catch(() => {})
   DOC = await api('/api/doctor').catch(() => null)
   const pills = $('.topbar .pills'); if (pills && pills.textContent.includes('상태 확인 중')) pills.innerHTML = envPills()
 })()
