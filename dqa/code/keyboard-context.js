@@ -41,21 +41,72 @@ function readStyle (el, definitions, lenient = false) {
   return out
 }
 
-function keyboardSource (defect, { srcRoot, srcDir }) {
-  for (const { file } of (defect.causes?.candidates || []).slice(0, 2)) {
+const EXTS = ['', '.js', '.jsx', '.ts', '.tsx', '/index.js', '/index.jsx', '/index.ts', '/index.tsx']
+function parseFile (srcRoot, file) {
+  try {
+    const abs = path.join(srcRoot, file)
+    if (fs.statSync(abs).size > 350000) return null
+    const text = fs.readFileSync(abs, 'utf8')
+    return { text, tree: ast(text) }
+  } catch { return null }
+}
+
+// 이 파일이 상대 경로로 불러오는 컴포넌트: 지역 이름 → 프로젝트 안 파일(srcRoot 기준 상대 경로)
+function localImports (tree, file, srcRoot) {
+  const out = new Map()
+  visit(tree, (node) => {
+    if (node.type !== 'ImportDeclaration' || !/^\.{1,2}\//.test(node.source.value)) return
+    let target = null
+    for (const e of EXTS) {
+      const cand = path.resolve(srcRoot, path.dirname(file), node.source.value + e)
+      if (fs.existsSync(cand) && fs.statSync(cand).isFile()) { target = path.relative(srcRoot, cand); break }
+    }
+    if (!target || !/\.[jt]sx?$/.test(target)) return
+    for (const sp of node.specifiers) out.set(sp.local.name, target)
+  })
+  return out
+}
+
+// 컴포넌트 파일이 TextInput을 그리는지, children을 감싸는 스크롤 상자가 있는지
+function componentInfo (srcRoot, file, cache) {
+  if (cache.has(file)) return cache.get(file)
+  const parsed = parseFile(srcRoot, file)
+  let info = { input: false, scroller: null }
+  if (parsed) {
+    visit(parsed.tree, (node) => {
+      if (node.type !== 'JSXElement') return
+      if (nameOf(node) === 'TextInput') info.input = true
+      if (!info.scroller && SCROLLERS.has(nameOf(node))) {
+        let wraps = false
+        visit(node, (n) => { if (n.type === 'JSXExpressionContainer' && n.expression?.type === 'Identifier' && n.expression.name === 'children') wraps = true })
+        if (wraps) info.scroller = { file, text: parsed.text, el: node }
+      }
+    })
+  }
+  cache.set(file, info)
+  return info
+}
+
+function keyboardSource (defect, { srcRoot, srcDir }, only = null) {
+  const files = only ? [only] : (defect.causes?.candidates || []).slice(0, 2).map((c) => c.file)
+  const cache = new Map()
+  for (const file of files) {
     if (!/\.[jt]sx$/.test(file) || !safe(srcRoot, srcDir, file)) continue
-    let text, tree
-    try {
-      const abs = path.join(srcRoot, file)
-      if (fs.statSync(abs).size > 350000) continue
-      text = fs.readFileSync(abs, 'utf8')
-      tree = ast(text)
-    } catch { continue }
+    const parsed = parseFile(srcRoot, file)
+    if (!parsed) continue
+    const { text, tree } = parsed
+    const imports = localImports(tree, file, srcRoot)
     const inputs = []
     const definitions = new Map()
     let rnImport = null
     visit(tree, (node, parents) => {
-      if (node.type === 'JSXElement' && nameOf(node) === 'TextInput') inputs.push({ el: node, chain: parents.filter((p) => p.type === 'JSXElement') })
+      // 입력칸: TextInput, 또는 TextInput을 그리는 프로젝트 컴포넌트(Field 같은 감싼 입력칸)
+      if (node.type === 'JSXElement') {
+        const name = nameOf(node)
+        if (name === 'TextInput' || (name && imports.has(name) && componentInfo(srcRoot, imports.get(name), cache).input)) {
+          inputs.push({ el: node, chain: parents.filter((p) => p.type === 'JSXElement') })
+        }
+      }
       if (node.type === 'ImportDeclaration' && node.source.value === 'react-native' && node.importKind !== 'type') rnImport = node
       if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' && node.callee.object.name === 'StyleSheet' &&
           node.callee.property.name === 'create' && node.arguments[0]?.type === 'ObjectExpression') {
@@ -65,14 +116,20 @@ function keyboardSource (defect, { srcRoot, srcDir }) {
         }
       }
     })
-    const labelled = inputs.filter((i) => ['accessibilityLabel', 'aria-label', 'placeholder'].some((n) => defect.labels.includes(strAttr(i.el, n))))
+    const labelled = inputs.filter((i) => ['accessibilityLabel', 'aria-label', 'placeholder', 'label'].some((n) => defect.labels.includes(strAttr(i.el, n))))
     const chosen = labelled.length ? labelled : inputs
     if (!chosen.length || !rnImport) continue
     // 입력칸을 모두 품는 가장 가까운 JSX 조상부터 바깥으로
     const first = chosen[0]
     const common = first.chain.filter((anc) => chosen.every((i) => i.el.start >= anc.start && i.el.end <= anc.end))
     if (!common.length) continue
-    return { file, text, inputs: chosen, ancestors: common, definitions, rnImport }
+    // 화면 틀 컴포넌트(Screen 같은)가 children을 ScrollView로 감싸면 그 스크롤 상자도 입력칸의 스크롤 상자다
+    let wrapperScroller = null
+    for (const anc of common) {
+      const name = nameOf(anc)
+      if (name && imports.has(name)) { const info = componentInfo(srcRoot, imports.get(name), cache); if (info.scroller) { wrapperScroller = info.scroller; break } }
+    }
+    return { file, text, inputs: chosen, ancestors: common, definitions, rnImport, wrapperScroller }
   }
   return null
 }
@@ -98,43 +155,67 @@ function importEdits (file, text, rnImport, names) {
   return [rangeEdit(file, text, last.end, last.end, missing.map((n) => ', ' + n).join(''), 'react-native에서 키보드 처리에 쓰는 이름을 불러온다')]
 }
 
+const MODES = ['scroll_insets', 'avoiding_view', 'scroll_wrap']
+
+// 모드별 구조 수정. mode를 주지 않으면 측정 진단으로 고른다(규칙 수정안), 주면 그 방법으로 만든다(모델의 rn_keyboard 행동).
+// 만들 수 없으면 이유를 돌려준다(모델에게 다음 판단 근거로 준다)
+function keyboardEdit (defect, ctx, { mode = null, file = null } = {}) {
+  if (defect.rule !== 'K2') return { reason: 'K2 결함이 아니다' }
+  if (mode && !MODES.includes(mode)) return { reason: `value는 ${MODES.join(', ')} 중 하나다` }
+  const source = keyboardSource(defect, ctx, file)
+  if (!source) return { reason: file ? `${file}에서 측정한 입력칸(TextInput)과 react-native import를 찾지 못했다` : '원인 파일에서 측정한 입력칸(TextInput)을 찾지 못했다' }
+  const { text, ancestors, definitions, rnImport } = source
+  const f = source.file
+  const avoidFails = (defect.diag || []).some((g) => g.code === 'keyboard_avoid_fails')
+  const local = ancestors.find((a) => SCROLLERS.has(nameOf(a)))
+  const wrap = source.wrapperScroller
+  const scroller = local || (wrap && wrap.el)
+  const sFile = local ? f : wrap && wrap.file
+  const sText = local ? text : wrap && wrap.text
+  const flexOne = ancestors.filter((a) => { const st = readStyle(a, definitions); return st && st.flex >= 1 })
+  const pick = mode || (scroller ? 'scroll_insets' : avoidFails ? 'scroll_wrap' : 'avoiding_view')
+  let edits; let why
+  if (pick === 'scroll_insets') {
+    if (!scroller) return { reason: '입력칸을 품은 ScrollView, FlatList, SectionList가 없다. avoiding_view나 scroll_wrap을 쓴다' }
+    if (attr(scroller, 'automaticallyAdjustKeyboardInsets')) return { reason: '스크롤 상자에 이미 automaticallyAdjustKeyboardInsets가 있다' }
+    const add = ' automaticallyAdjustKeyboardInsets' + (attr(scroller, 'keyboardShouldPersistTaps') ? '' : ' keyboardShouldPersistTaps="handled"')
+    edits = [rangeEdit(sFile, sText, scroller.openingElement.name.end, scroller.openingElement.name.end, add, '입력칸을 품은 스크롤 상자가 키보드 높이만큼 아래 여백을 두게 한다')]
+    why = local
+      ? `입력칸을 품은 ${nameOf(scroller)}에 automaticallyAdjustKeyboardInsets를 켜 키보드가 뜨면 입력칸과 버튼을 스크롤로 올릴 수 있게 합니다.`
+      : `화면 틀 ${sFile}가 내용을 ${nameOf(scroller)}로 감쌉니다. 그 스크롤 상자에 automaticallyAdjustKeyboardInsets를 켜 이 틀을 쓰는 화면 모두에서 키보드가 뜨면 입력칸과 버튼을 스크롤로 올릴 수 있게 합니다.`
+  } else if (pick === 'scroll_wrap') {
+    if (scroller) return { reason: `입력칸이 이미 ${nameOf(scroller)} 안에 있다. scroll_insets를 쓴다` }
+    const target = flexOne.find((a) => absoluteBottom(a, definitions) > 0) || flexOne[0]
+    if (!target) return { reason: '입력칸을 품은 flex: 1 틀을 찾지 못했다' }
+    const bottom = absoluteBottom(target, definitions)
+    const imports = importEdits(f, text, rnImport, ['ScrollView'])
+    if (!imports) return { reason: 'react-native import에 이름을 더할 수 없다' }
+    const content = bottom > 0 ? `{ flexGrow: 1, minHeight: ${Math.ceil(bottom + 24)} }` : '{ flexGrow: 1 }'
+    edits = [...imports,
+      rangeEdit(f, text, target.start, target.start, `<ScrollView style={{ flex: 1 }} contentContainerStyle={${content}} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled">`, '입력칸을 품은 틀을 스크롤 상자로 감싼다'),
+      rangeEdit(f, text, target.end, target.end, '</ScrollView>', '스크롤 상자를 닫는다')]
+    why = bottom > 0
+      ? `절대 위치로 고정한 화면이라 키보드를 피해 줄여도 입력칸이 올라오지 않습니다. 입력칸을 품은 틀을 ScrollView로 감싸 내용 높이 ${Math.ceil(bottom + 24)}을 유지하고, automaticallyAdjustKeyboardInsets로 키보드 높이만큼 스크롤할 수 있게 합니다.`
+      : '입력칸을 품은 틀을 ScrollView로 감싸고 automaticallyAdjustKeyboardInsets로 키보드 높이만큼 스크롤할 수 있게 합니다.'
+  } else {
+    const target = flexOne[flexOne.length - 1]
+    if (!target) return { reason: '입력칸을 품은 flex: 1 틀을 찾지 못했다' }
+    const imports = importEdits(f, text, rnImport, ['KeyboardAvoidingView', 'Platform'])
+    if (!imports) return { reason: 'react-native import에 이름을 더할 수 없다' }
+    edits = [...imports,
+      rangeEdit(f, text, target.start, target.start, "<KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>", '화면을 키보드 피하기 틀로 감싼다'),
+      rangeEdit(f, text, target.end, target.end, '</KeyboardAvoidingView>', '키보드 피하기 틀을 닫는다')]
+    why = '키보드가 뜨면 화면을 줄여 입력칸과 버튼이 키보드 위에 오도록 가장 바깥 flex 틀을 KeyboardAvoidingView(iOS는 padding)로 감쌉니다.'
+  }
+  if (!edits.length) return { reason: '바꿀 것이 없다' }
+  const pf = edits[edits.length - 1].file
+  return { proposal: { source: 'rule', file: pf, line: edits[edits.length - 1].line, edits, why, mode: pick } }
+}
+
 function keyboardStructuralEdits (defect, ctx) {
   if (defect.rule !== 'K2') return []
-  const source = keyboardSource(defect, ctx)
-  if (!source) return []
-  const { file, text, ancestors, definitions, rnImport } = source
-  const avoidFails = (defect.diag || []).some((g) => g.code === 'keyboard_avoid_fails')
-  let edits; let why
-  const scroller = ancestors.find((a) => SCROLLERS.has(nameOf(a)))
-  if (scroller) {
-    if (attr(scroller, 'automaticallyAdjustKeyboardInsets')) return []
-    const add = ' automaticallyAdjustKeyboardInsets' + (attr(scroller, 'keyboardShouldPersistTaps') ? '' : ' keyboardShouldPersistTaps="handled"')
-    edits = [rangeEdit(file, text, scroller.openingElement.name.end, scroller.openingElement.name.end, add, '입력칸을 품은 스크롤 상자가 키보드 높이만큼 아래 여백을 두게 한다')]
-    why = `입력칸을 품은 ${nameOf(scroller)}에 automaticallyAdjustKeyboardInsets를 켜 키보드가 뜨면 입력칸과 버튼을 스크롤로 올릴 수 있게 합니다.`
-  } else {
-    const flexOne = ancestors.filter((a) => { const s = readStyle(a, definitions); return s && s.flex >= 1 })
-    if (!flexOne.length) return []
-    if (avoidFails) {
-      const target = flexOne.find((a) => absoluteBottom(a, definitions) > 0)
-      if (!target) return []
-      const minHeight = Math.ceil(absoluteBottom(target, definitions) + 24)
-      const imports = importEdits(file, text, rnImport, ['ScrollView'])
-      if (!imports) return []
-      edits = [...imports,
-        rangeEdit(file, text, target.start, target.start, `<ScrollView style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1, minHeight: ${minHeight} }} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled">`, '절대 위치 화면을 스크롤 상자로 감싼다'),
-        rangeEdit(file, text, target.end, target.end, '</ScrollView>', '스크롤 상자를 닫는다')]
-      why = `절대 위치로 고정한 화면이라 키보드를 피해 줄여도 입력칸이 올라오지 않습니다. 입력칸을 품은 틀을 ScrollView로 감싸 내용 높이 ${minHeight}을 유지하고, automaticallyAdjustKeyboardInsets로 키보드 높이만큼 스크롤할 수 있게 합니다.`
-    } else {
-      const target = flexOne[flexOne.length - 1]
-      const imports = importEdits(file, text, rnImport, ['KeyboardAvoidingView', 'Platform'])
-      if (!imports) return []
-      edits = [...imports,
-        rangeEdit(file, text, target.start, target.start, "<KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>", '화면을 키보드 피하기 틀로 감싼다'),
-        rangeEdit(file, text, target.end, target.end, '</KeyboardAvoidingView>', '키보드 피하기 틀을 닫는다')]
-      why = '키보드가 뜨면 화면을 줄여 입력칸과 버튼이 키보드 위에 오도록 가장 바깥 flex 틀을 KeyboardAvoidingView(iOS는 padding)로 감쌉니다.'
-    }
-  }
-  return [{ source: 'rule', file, line: edits[edits.length - 1].line, edits, why }]
+  const { proposal } = keyboardEdit(defect, ctx)
+  return proposal ? [proposal] : []
 }
 
 // 모델에게 줄 소스 창: 입력칸을 품은 틀의 여는 줄, 입력칸 줄, react-native import 줄
@@ -155,4 +236,4 @@ function keyboardSourceWindows (defect, ctx) {
   return windows
 }
 
-module.exports = { keyboardStructuralEdits, keyboardSourceWindows }
+module.exports = { keyboardStructuralEdits, keyboardEdit, keyboardSourceWindows, KEYBOARD_MODES: MODES }

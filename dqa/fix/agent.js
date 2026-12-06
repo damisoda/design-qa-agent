@@ -8,7 +8,7 @@ const { facts, askJSON, numbersOk } = require('../judge/ollama')
 const ACTION = {
   type: 'object',
   properties: {
-    action: { type: 'string', enum: ['read', 'search', 'replan', 'style', 'rn_style', 'jsx_prop', 'edit_lines', 'edit_batch', 'edit', 'give_up'] },
+    action: { type: 'string', enum: ['read', 'search', 'replan', 'style', 'rn_style', 'jsx_prop', 'rn_keyboard', 'edit_lines', 'edit_batch', 'edit', 'give_up'] },
     file: { type: 'string' }, start: { type: 'integer' }, end: { type: 'integer' },
     selector: { type: 'string' }, property: { type: 'string' }, value: { type: 'string' }, text: { type: 'string' }, scope: { type: 'string' },
     find: { type: 'string' }, replace: { type: 'string' }, why: { type: 'string' },
@@ -122,6 +122,7 @@ function keyboardRepairText (d) {
     'Keyboard occlusion (K2) in a React Native screen. The browser reserved the iPhone keyboard height at the bottom: the focused input and its submit button stay under the keyboard and cannot be scrolled above it.',
     'How the fix is verified: the screen is measured again at full height and with the viewport shrunk by the keyboard height. The defect is resolved only if (a) the cause file or a file it imports actually uses keyboard handling (a <KeyboardAvoidingView behavior=...> element, a ScrollView with automaticallyAdjustKeyboardInsets, or react-native-keyboard-controller components) and (b) in the shrunk viewport the input and button can be scrolled into view.',
     'There is no keyboardAvoidingView prop on SafeAreaView or View. Do not edit theme or token files. Edit the screen file that renders the TextInput.',
+    'Prefer the structural action {"action":"rn_keyboard","file":"<screen file that renders the TextInput>","value":"scroll_insets|avoiding_view|scroll_wrap","why":"..."}. The tool writes the wrapper, its closing tag and the import together. scroll_insets: the inputs are already inside a ScrollView/FlatList/SectionList. avoiding_view: wrap the outer flex: 1 frame in KeyboardAvoidingView. scroll_wrap: wrap the frame in a ScrollView sized to its content (needed for absolute positioned screens).',
     avoidFails
       ? 'Diagnosis: even the shrunk viewport hides them, because the screen uses absolute positions (top: ...) in a fixed-height frame. Wrap the frame that contains the inputs in <ScrollView style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1, minHeight: <bottom of the lowest absolute child + 24> }} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled"> ... </ScrollView> and add ScrollView to the react-native import. Change the opening line, the matching closing line and the import together in one candidate.'
       : 'Diagnosis: the shrunk viewport shows them, so keyboard avoidance fixes it. If the inputs are inside a ScrollView, add automaticallyAdjustKeyboardInsets to that ScrollView. Otherwise wrap the outermost flex: 1 frame in <KeyboardAvoidingView behavior={Platform.OS === \'ios\' ? \'padding\' : undefined} style={{ flex: 1 }}> ... </KeyboardAvoidingView> and add KeyboardAvoidingView and Platform to the react-native import, in one candidate.',
@@ -164,7 +165,7 @@ function colorScopeOptions (d, scopes) {
 function actionSchema(d,scopes,needsReplan,scopedOnly,reads,local=false){
  const actions = allowedActions(needsReplan,scopedOnly,reads)
  const choices = actions.filter(action => !(local && action === 'edit') &&
-  !(d.kind === 'journey' && ['style', 'rn_style', 'jsx_prop'].includes(action)))
+  !(d.kind === 'journey' && ['style', 'rn_style', 'jsx_prop'].includes(action)) && (action !== 'rn_keyboard' || d.rule === 'K2'))
  const properties={...ACTION.properties,action:{type:'string',enum:choices}};
  if(scopedOnly){
   const { color, selectors } = colorScopeOptions(d, scopes);
@@ -365,7 +366,7 @@ async function codeAgent (d, ctx) {
     if((failedActions.get(actionKey)||0)>=2){needsReplan=true;msgs.push({role:'user',content:'같은 실패 행동을 두 번 반복했습니다. 다른 도구나 범위를 선택하거나 give_up 하세요.'});continue}
     ctx.onAction?.(a)
     say(`모델 행동: ${a.action} ${a.file || a.text || a.scope || ''}${a.start ? ':'+a.start : ''}${a.why ? ' — '+a.why : ''}`)
-    if((ctx.modelOnly || cfg.ollama.local_only) && ['edit','edit_lines','style','rn_style','jsx_prop'].includes(a.action) && !readFiles.has(a.file)){msgs.push({role:'user',content:'수정 대상 파일을 먼저 read로 직접 읽으세요.'});continue}
+    if((ctx.modelOnly || cfg.ollama.local_only) && ['edit','edit_lines','style','rn_style','jsx_prop','rn_keyboard'].includes(a.action) && !readFiles.has(a.file)){msgs.push({role:'user',content:'수정 대상 파일을 먼저 read로 직접 읽으세요.'});continue}
     msgs.push({ role: 'assistant', content: JSON.stringify(a) })
     let obs
     if (a.action === 'read') {
@@ -410,6 +411,20 @@ async function codeAgent (d, ctx) {
         if(res.ok){say('모델 수정 검증 통과: '+brief(res));return {attempts,trail,verified:attempts.length-1}}
         if(edits>=3)break
       }catch(e){obs='수정 실패: '+e.message;needsReplan=!localJourney && !button;trail.push({step:trail.length+1,action:a.action,detail:a.file,result:obs})}
+    } else if (a.action === 'rn_keyboard') {
+      if(needsReplan){msgs.push({role:'user',content:'먼저 replan으로 실패 근거와 바꿀 접근을 정하세요'});continue}
+      try{
+        const made=require('../code/keyboard-context').keyboardEdit(d,{srcRoot,srcDir},{mode:a.value,file:a.file})
+        if(!made.proposal)throw Error(made.reason)
+        const es=made.proposal.edits,key=JSON.stringify(es.map(e=>[e.file,e.range.start,e.replace]))
+        if(tried.has(key))throw Error('이미 실패한 동일 구조 수정입니다. 다른 value를 고르세요')
+        tried.add(key);edits++
+        const res=await tryEdits(es,`${d.rule} 키보드 구조 수정 ${edits}(${made.proposal.mode})`,targetIds)
+        attempts.push({source:'llm',edits:es,...res});needsReplan=!res.ok;obs='검증 결과: '+brief(res)
+        trail.push({step:trail.length+1,action:a.action,detail:`${made.proposal.file} ${made.proposal.mode}`,result:brief(res)})
+        if(res.ok){say('모델 수정 검증 통과: '+brief(res));return {attempts,trail,verified:attempts.length-1}}
+        if(edits>=3)break
+      }catch(e){obs='구조 수정 실패: '+e.message;needsReplan=true;trail.push({step:trail.length+1,action:a.action,result:obs})}
     } else if (a.action === 'rn_style' || a.action === 'jsx_prop') {
       if(needsReplan){msgs.push({role:'user',content:'먼저 replan으로 실패 근거와 바꿀 접근을 정하세요'});continue}
       try{

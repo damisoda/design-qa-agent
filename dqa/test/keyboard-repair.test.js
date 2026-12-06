@@ -126,3 +126,30 @@ test('수정 검증 재판정: 고친 사본에 처리 코드가 생기고 줄�
   assert.deepEqual(out.measurements, ['m'])
   assert.equal(keyboardRecheck(rows, null), rows)
 })
+
+test('모델 rn_keyboard 행동: 고른 방법으로 구조 수정을 만들고, 맞지 않는 방법이면 이유를 돌려준다', (t) => {
+  const { keyboardEdit } = require('../code/keyboard-context')
+  const root = project(t, { 'src/Auth.tsx': ABSOLUTE })
+  const d = k2('src/Auth.tsx', 'keyboard_avoid_fails')
+  const wrap = keyboardEdit(d, { srcRoot: root, srcDir: 'src' }, { mode: 'scroll_wrap', file: 'src/Auth.tsx' })
+  assert.equal(wrap.proposal.mode, 'scroll_wrap')
+  assert.match(apply(root, wrap.proposal), /minHeight: 691/)
+  const kav = keyboardEdit(d, { srcRoot: root, srcDir: 'src' }, { mode: 'avoiding_view', file: 'src/Auth.tsx' })
+  assert.match(apply(root, kav.proposal), /<KeyboardAvoidingView behavior=/)
+  assert.match(keyboardEdit(d, { srcRoot: root, srcDir: 'src' }, { mode: 'scroll_insets', file: 'src/Auth.tsx' }).reason, /ScrollView/)
+  assert.match(keyboardEdit(d, { srcRoot: root, srcDir: 'src' }, { mode: 'magic' }).reason, /scroll_insets/)
+  assert.match(keyboardEdit(d, { srcRoot: root, srcDir: 'src' }, { mode: 'scroll_wrap', file: 'src/theme.ts' }).reason, /찾지 못했다/)
+})
+
+test('rn_keyboard는 K2 결함에만 행동 목록에 나온다', () => {
+  const { actionSchema } = require('../fix/agent')
+  assert.ok(actionSchema({ rule: 'K2' }, [], false, false, 0).properties.action.enum.includes('rn_keyboard'))
+  assert.ok(!actionSchema({ rule: 'R1' }, [], false, false, 0).properties.action.enum.includes('rn_keyboard'))
+})
+
+test('모델 줄 편집: 앞 공백을 빠뜨린 교체 줄에 원래 들여쓰기를 붙이고, 직접 준 들여쓰기는 둔다', () => {
+  const { keepIndent } = require('../fix/source-edit')
+  assert.equal(keepIndent(['              placeholderTextColor="#909090"'], 'placeholderTextColor="#666666"'), '              placeholderTextColor="#666666"')
+  assert.equal(keepIndent(['    a()', '    b()'], 'a2()\n      c()\nd()'), '    a2()\n      c()\n    d()')
+  assert.equal(keepIndent(['const x = 1'], 'const x = 2'), 'const x = 2')
+})

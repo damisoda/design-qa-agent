@@ -60,6 +60,19 @@ function alignedLines (lines, replacement, start, end, readRanges, preserveAdjac
   return matches[0] && matches[0][2] !== matches[1]?.[2] ? matches[0].slice(0, 2) : [start, end]
 }
 
+// 작은 모델은 교체 줄의 앞 공백을 자주 빠뜨린다. 들여쓰기 없이 온 줄에는 같은 자리 원래 줄(넘치면 마지막 줄)의 들여쓰기를 붙인다.
+// 들여쓰기를 직접 준 줄은 그대로 둔다
+function keepIndent (oldLines, replace) {
+  const indent = (l) => (l.match(/^[ \t]*/) || [''])[0]
+  const next = replace.split('\n')
+  if (!oldLines.some((l) => indent(l))) return replace
+  return next.map((l, i) => {
+    if (!l.trim() || indent(l)) return l
+    const ref = oldLines[Math.min(i, oldLines.length - 1)]
+    return indent(ref) + l
+  }).join('\n')
+}
+
 // The model supplies replacement code and references lines it has seen.
 function anchoredLines (action, ctx) {
   const { file, start, end, replace } = action
@@ -69,8 +82,9 @@ function anchoredLines (action, ctx) {
   const [first, last] = alignedLines(lines, replace, start, end, ctx.readRanges, ctx.preserveAdjacent)
   const offset = first === 1 ? 0 : lines.slice(0, first - 1).join('\n').length + 1
   const old = lines.slice(first - 1, last).join('\n')
-  if (old === replace) throw Error('바뀌는 것이 없습니다')
-  const edit = rangeEdit(file, text, offset, offset + old.length, replace, action.why || '읽은 줄 범위 수정')
+  const fixed = /\.[jt]sx?$/.test(file) ? keepIndent(lines.slice(first - 1, last), replace) : replace
+  if (old === fixed) throw Error('바뀌는 것이 없습니다')
+  const edit = rangeEdit(file, text, offset, offset + old.length, fixed, action.why || '읽은 줄 범위 수정')
   return { text, edit }
 }
 
@@ -136,4 +150,4 @@ function svgColorEdits(d,srcRoot){
  if(!edits.length||!targetMatched)return [];ast(applyRanges(text,edits));return [{source:'rule',file:c.file,line:edits[0].line,edits,why:'실제 SVG 색이 currentColor로 치환되지만 사용하는 컴포넌트에 색이 없어 상속값이 달라집니다. 같은 원본 색 자산의 사용처에 시안 색을 전달합니다.'}]
 }
 function uniqueEdits(edits){return [...new Map(edits.map(e=>[JSON.stringify([e.file,e.range||e.line||null,e.find,e.replace]),e])).values()]}
-module.exports={uniqueEdits,ast,visit,hash,rangeEdit,applyRanges,structuredEdit,anchoredEdit,lineEdit,batchLineEdits,svgColorEdits}
+module.exports={keepIndent,uniqueEdits,ast,visit,hash,rangeEdit,applyRanges,structuredEdit,anchoredEdit,lineEdit,batchLineEdits,svgColorEdits}
