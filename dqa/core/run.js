@@ -10,7 +10,7 @@ const { buildDefects, crossWidth } = require('../measure/cluster')
 const { loadRecipe } = require('../recipes/runner')
 const { compare, applyAccept } = require('../diff/compare')
 const { findCauses, changedHunks, tokenHex, stackCauses } = require('../code/cause')
-const { detectNativeApp, nativeAppSources, filterKeyboardHandled } = require('../interact/keyboard')
+const { detectNativeApp, nativeAppSources, filterKeyboardHandled, rankKeyboardCauses } = require('../interact/keyboard')
 const { preflight, judgeOne, ruleSentence, unload, summarizeRun } = require('../judge/ollama')
 const { reportMd, prComment } = require('../report/md')
 const { reportHtml } = require('../report/html')
@@ -327,6 +327,7 @@ async function check (args, cfg) {
     // K2: 원인 파일(과 그 파일이 불러오는 프로젝트 파일)에 키보드 처리 코드가 있고, 화면을 키보드만큼 줄인 흉내에서 가리지 않으면
     // 실제 기기에서는 처리 코드가 피하게 해 준다고 보고 결함에서 뺀다(보고서에 따로 적는다). 줄여도 가리면 처리가 있어도 결함이다
     if (defects.some((d) => d.rule === 'K2')) {
+      rankKeyboardCauses(defects, t.head.src)
       const k = filterKeyboardHandled(defects, t.head.src)
       defects = k.kept; m.keyboard.handled.push(...k.handled)
       if (k.handled.length) run.event('cause', `키보드 처리 코드가 있어 K2 판정에서 뺀 항목 ${k.handled.length}건`)

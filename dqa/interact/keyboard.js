@@ -64,8 +64,24 @@ function nativeAppSources (src, repoCfg) {
   return [src, ...dirs.map((d) => path.join(src, d))]
 }
 
-// 키보드 처리 코드: 화면을 줄이거나 밀어 올리거나, 키보드를 따라 올라가는 처리
+// 키보드 처리 코드: 화면을 줄이거나 밀어 올리거나, 키보드를 따라 올라가는 처리.
+// 이름만 있는 것(주석, 문자열, import만)은 처리로 보지 않는다. JSX로 쓰였거나 속성으로 켰거나 훅·이벤트를 부른 것만 센다.
+// KeyboardAvoidingView는 behavior가 없으면 iOS에서 아무 일도 하지 않으므로 behavior가 있을 때만 센다
 const KEYBOARD_HANDLING = /\b(KeyboardAvoidingView|KeyboardAwareScrollView|KeyboardAwareFlatList|KeyboardAwareSectionList|KeyboardStickyView|KeyboardToolbar|automaticallyAdjustKeyboardInsets|useAnimatedKeyboard|useKeyboardHandler|useReanimatedKeyboardAnimation|useKeyboardAnimation|keyboardWillShow|keyboardDidShow)\b/
+const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:'"`\\])\/\/[^\n]*/g, '$1')
+function handlingIn (text) {
+  const t = stripComments(text)
+  const kav = t.match(/<KeyboardAvoidingView\b([^>]*)>/)
+  if (kav && /\bbehavior\s*=/.test(kav[1])) return 'KeyboardAvoidingView'
+  const tag = t.match(/<(KeyboardAwareScrollView|KeyboardAwareFlatList|KeyboardAwareSectionList|KeyboardStickyView|KeyboardToolbar)\b/)
+  if (tag) return tag[1]
+  if (/\bautomaticallyAdjustKeyboardInsets(?:\s*=\s*\{\s*true\s*\}|(?=[\s/>]))/.test(t)) return 'automaticallyAdjustKeyboardInsets'
+  const hook = t.match(/\b(useAnimatedKeyboard|useKeyboardHandler|useReanimatedKeyboardAnimation|useKeyboardAnimation)\s*\(/)
+  if (hook) return hook[1]
+  const ev = t.match(/addListener\(\s*['"](keyboardWillShow|keyboardDidShow)['"]/)
+  if (ev) return ev[1]
+  return null
+}
 
 // 원인 파일과 그 파일이 불러오는 프로젝트 안 파일(한 단계)에 키보드 처리가 있는지. 있으면 찾은 파일과 이름을 돌려준다
 function keyboardHandling (files, srcRoot) {
@@ -79,8 +95,8 @@ function keyboardHandling (files, srcRoot) {
     if (seen.has(file)) continue
     seen.add(file)
     const text = read(file); if (text === null) continue
-    const m = text.match(KEYBOARD_HANDLING)
-    if (m) return { file: srcRoot ? path.relative(srcRoot, file) : file, name: m[1] }
+    const name = handlingIn(text)
+    if (name) return { file: srcRoot ? path.relative(srcRoot, file) : file, name }
     if (depth >= 1) continue
     for (const im of text.matchAll(/(?:from\s+|require\()\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
       for (const e of exts) { const cand = path.resolve(path.dirname(file), im[1] + e); if (fs.existsSync(cand) && fs.statSync(cand).isFile()) { queue.push({ file: cand, depth: depth + 1 }); break } }
@@ -287,6 +303,32 @@ function filterKeyboardHandled (defects, srcRoot) {
   return { kept, handled }
 }
 
+// K2 원인 후보 순서: 입력칸(TextInput)을 그리는 화면 파일을 앞에 두고, 입력칸이 없는 테마·토큰·탭바 파일은 뒤로 보낸다.
+// 라벨 글자 검색만으로는 탭바 설정처럼 같은 글자를 가진 파일이 2위에 올라 수정 모델을 헷갈리게 한다
+function rankKeyboardCauses (defects, srcRoot) {
+  if (!srcRoot) return defects
+  const read = (f) => { try { return fs.readFileSync(path.join(srcRoot, f), 'utf8') } catch (e) { return '' } }
+  for (const d of defects) {
+    if (d.rule !== 'K2' || !d.causes || !Array.isArray(d.causes.candidates) || d.causes.candidates.length < 2) continue
+    const score = (c) => { const t = read(c.file); return (/<TextInput\b|<input\b|<textarea\b/.test(t) ? 2 : 0) + (/(^|\/)(theme|tokens?|styles?|constants?)(\/|\.)/i.test(c.file) ? -1 : 0) }
+    const ranked = d.causes.candidates.map((c, i) => ({ c, i, s: score(c) })).sort((a, b) => b.s - a.s || a.i - b.i)
+    d.causes.candidates = ranked.filter((x) => x.s >= 0 || ranked.every((y) => y.s < 0)).map((x, i) => ({ ...x.c, rank: i + 1 }))
+  }
+  return defects
+}
+
+// 수정 검증에서 다시 잰 결함에도 검사 때와 같은 판정을 적용한다: 고친 사본의 원인 파일에 키보드 처리 코드가 생겼고
+// 줄인 화면에서 가리지 않으면 해결로 본다. 처리 코드만 넣고 배치는 그대로라 줄여도 가리면 남는다
+function keyboardRecheck (rows, recheck) {
+  if (!recheck || !recheck.root || !recheck.causes) return rows
+  const withCauses = rows.map((r) => r.rule === 'K2' && recheck.causes[r.id] ? { ...r, causes: { candidates: recheck.causes[r.id].map((file) => ({ file })) } } : r)
+  const { kept } = filterKeyboardHandled(withCauses, recheck.root)
+  const keep = new Set(kept.map((r) => r.id + '|' + r.rule))
+  const out = rows.filter((r) => r.rule !== 'K2' || keep.has(r.id + '|' + r.rule))
+  for (const k of Object.keys(rows)) if (!/^\d+$/.test(k)) out[k] = rows[k] // failed, measurements 같은 부가 정보 유지
+  return out
+}
+
 // 수정 검증(fix)은 설정을 새로 읽으므로 검사 기록(manifest)의 K2 켜짐을 다시 넣는다
 function keyboardCfg (cfg, manifest) {
   const k = manifest && manifest.keyboard
@@ -294,4 +336,4 @@ function keyboardCfg (cfg, manifest) {
   return { ...cfg, keyboard: { ...(cfg.keyboard || {}), mode: k.mode, active: true } }
 }
 
-module.exports = { keyboardCfg, nativeAppSources, filterKeyboardHandled, probeKeyboard, keyboardHeight, detectNativeApp, keyboardHandling, keyboardTargets, keyboardReach, KEYBOARD_HEIGHTS, KEYBOARD_HANDLING }
+module.exports = { keyboardCfg, nativeAppSources, rankKeyboardCauses, keyboardRecheck, handlingIn, filterKeyboardHandled, probeKeyboard, keyboardHeight, detectNativeApp, keyboardHandling, keyboardTargets, keyboardReach, KEYBOARD_HEIGHTS, KEYBOARD_HANDLING }

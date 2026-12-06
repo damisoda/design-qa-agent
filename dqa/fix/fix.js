@@ -18,7 +18,7 @@ const { designPass } = require('../design/pass')
 const { interactPass } = require('../interact/probe')
 const { designCss, textEdits } = require('../design/suggest')
 const { projectScripts, verifyProjectScripts } = require('./project-checks')
-const { keyboardCfg } = require('../interact/keyboard')
+const { keyboardCfg, keyboardRecheck } = require('../interact/keyboard')
 const sizeEq = (a, b) => String(Array.isArray(a) ? a.join('x') : a).split('@')[0] === String(Array.isArray(b) ? b.join('x') : b).split('@')[0]
 
 // ── 스타일 키 찾기 ─────────────────────────────────────────────
@@ -322,7 +322,8 @@ async function measureBuild (browser, distDir, recipes, sizes, run, cfg, side, d
     }
     const merged = new Map()
     for (const d of out) { const old = merged.get(d.id); if (old) { old.widths.push(...d.widths); old.max_px = Math.max(old.max_px || 0, d.max_px || 0) } else merged.set(d.id, d) }
-    const rows = [...merged.values()]; rows.failed = out.failed; rows.measurements = out.measurements; rows.interactions = out.interactions; rows.designs = out.designs; rows.journeys = out.journeys
+    let rows = [...merged.values()]
+    rows = keyboardRecheck(rows, cfg.keyboard && cfg.keyboard.recheck); rows.failed = out.failed; rows.measurements = out.measurements; rows.interactions = out.interactions; rows.designs = out.designs; rows.journeys = out.journeys
     return rows
   } finally { await s.close() }
 }
@@ -426,6 +427,12 @@ async function fixRun (args, cfg) {
   say(`사본 만드는 중: ${srcRoot} → ${scratch}`)
   makeScratch(srcRoot, scratch, cfg)
   const appDir = path.join(scratch, repoCfg.app_dir)
+  // K2: 고친 사본의 원인 파일에서 키보드 처리 코드를 다시 찾는다(검사 때 판정과 같게). 검사 때 처리가 있어 뺀 항목도 같은 기준으로 뺀다
+  if (cfg.keyboard && cfg.keyboard.active) {
+    const causes = Object.fromEntries(original.filter((d) => d.rule === 'K2').map((d) => [d.id, [...new Set(((d.causes && d.causes.candidates) || []).slice(0, 2).map((c) => c.file))]]))
+    for (const h of (m.keyboard && m.keyboard.handled) || []) if (h.handling && h.handling.file) causes[h.id] = [h.handling.file]
+    cfg = { ...cfg, keyboard: { ...cfg.keyboard, recheck: { root: scratch, causes } } }
+  }
   const teamScripts = projectScripts(m.local?.verification_scripts ?? cfg.fix.verification_scripts, appDir)
   const modelOnly = args['repair-mode'] === 'model-only'
   if(args['repair-mode'] && !['auto','model-only'].includes(args['repair-mode'])) throw new Error('지원하지 않는 repair-mode')
@@ -463,6 +470,7 @@ async function fixRun (args, cfg) {
     const proposals = new Map(targets.map(d => [d.id, d.kind === 'journey' ? [] : [
       ...require('../code/placeholder-context').placeholderContrastEdits(d, { srcRoot, srcDir: repoCfg.src_dir }),
       ...require('../code/form-context').formStructuralEdits(d, { srcRoot, srcDir: repoCfg.src_dir }),
+      ...require('../code/keyboard-context').keyboardStructuralEdits(d, { srcRoot, srcDir: repoCfg.src_dir }),
       ...require('./source-edit').svgColorEdits(d,srcRoot), ...ruleEdits(d, srcRoot), ...cssRuleEdits(d, srcRoot), ...require('./struct-edits').structEdits(d, srcRoot, setDecls), ...textEdits(d, srcRoot)]]))
     const { groupTargets, designContracts, finalState, componentUsages } = require('./app-plan')
     const plan = { schema: 1, run_id: runId, status: 'running', policy: 'all-registered-screens', budgets: { tasks: cfg.fix.max_defects, model_steps_per_task: 12, edits_per_task: 3 }, screens: recipes.map(r => r.id), sizes, contracts: designContracts(designs), code_usage: componentUsages(srcRoot, recipes), tasks: require('./app-plan').prioritize(groupTargets(targets, proposals, recipes.map(r => r.id)), targets), started_at: new Date().toISOString() }
