@@ -79,8 +79,20 @@ async function runJourneys (browser, { origin, recipe, sizes, run, side }) {
     const size = `${width}x${height}`
     run.event?.('journey', `${side} ${recipe.id} ${size}: ${journey.id} 시작`)
     const stubbed = []
-    const ctx = await newContext(browser, { origin, width, height, clock: recipe.clock, stubs: [...(journey.stubs || []), ...(recipe._stubs || [])], stubbed })
+    const blocked = []
+    const ctx = await newContext(browser, { origin, width, height, clock: recipe.clock, allowHosts: recipe.allow_hosts, stubs: [...(journey.stubs || []), ...(recipe._stubs || [])], stubbed, blocked })
     const row = { id: journey.id, screen: recipe.id, size, ok: false, checks: [], assertions: [], failed_step: null, error: null }
+    // 같은 출처의 데이터 요청이 4xx, 5xx나 HTML(정적 서버의 대체 페이지)로 돌아오면 검사 환경에 응답할 서버가 없는 것이다
+    // 화면을 여는 동안 나간 요청은 빼고, 흐름의 조작 뒤에 나간 요청만 센다
+    const unserved = []
+    let acting = false
+    ctx.on('response', res => {
+      if (!acting) return
+      const type = res.request().resourceType()
+      if (type !== 'fetch' && type !== 'xhr') return
+      const html = /text\/html/.test(res.headers()['content-type'] || '')
+      if (res.status() >= 400 || html) unserved.push({ url: res.url().slice(0, 200), type, status: res.status() })
+    })
     try {
       await configureContext(ctx, recipe, origin)
       const page = await ctx.newPage()
@@ -92,6 +104,7 @@ async function runJourneys (browser, { origin, recipe, sizes, run, side }) {
         for (const action of journey.steps) {
           current = action
           step++
+          acting = !(action.enter_screen === true || action.goto)
           if (action.enter_screen === true) {
             await enterScreen(page, recipe, { origin })
           } else if (action.goto) {
@@ -156,6 +169,9 @@ async function runJourneys (browser, { origin, recipe, sizes, run, side }) {
         if (await page.screenshot({ path: run.file(shot) }).then(() => true, () => false)) row.shot = shot
       }
       row.stubbed = stubbed.map(s => ({ method: s.method, path: new URL(s.url).pathname }))
+      // 검사 환경이 막은 데이터 요청(fetch, xhr, websocket). 흐름 실패가 앱 탓인지 환경 탓인지 가르는 근거다
+      row.blocked = blockedApiCalls(blocked)
+      row.unserved = blockedApiCalls(unserved)
       writeJSON(run.file(file), row)
       run.event?.('journey', `${side} ${recipe.id} ${size}: ${journey.id} ${row.ok ? '통과' : '실패'}`)
       return row
@@ -186,6 +202,23 @@ function journeyDefects (rows, recipe) {
   return [...defects.values()]
 }
 
+function blockedApiCalls (blocked = []) {
+  const out = []
+  for (const r of blocked) {
+    if (!['fetch', 'xhr', 'websocket', 'eventsource'].includes(r.type)) continue
+    let host = r.url; try { const u = new URL(r.url); host = u.origin + u.pathname } catch (e) {}
+    if (!out.includes(host)) out.push(host)
+  }
+  return out.slice(0, 5)
+}
+
+// 수정 전에 실패한 흐름이 검사 환경에서 막혔거나 응답을 못 받은 데이터 요청을 냈고 대역(stub)도 없으면, 코드를 고쳐도 통과할 수 없다
+function environmentBlocked (defect, rows = []) {
+  if (defect.kind !== 'journey') return null
+  const row = rows.find(r => r.screen === defect.screen && r.id === defect.journey?.id && !r.ok && (r.blocked?.length || r.unserved?.length))
+  return row ? { scenario: row.id, size: row.size, blocked: row.blocked || [], unserved: row.unserved || [] } : null
+}
+
 function relatedJourneyEvidence (defect, rows) {
   const selector = defect.journey?.selector
   if (!selector) return []
@@ -213,4 +246,4 @@ function journeyRegressions (before = [], after = [], final = false) {
   for (const a of after) if (!a.ok && !before.some(b => key(b) === key(a))) errors.push(a.error || key(a) + ' 새 사용자 흐름 실패')
   return errors
 }
-module.exports = { runJourneys, journeyDefects, journeyRegressions, relatedJourneyEvidence }
+module.exports = { runJourneys, journeyDefects, journeyRegressions, relatedJourneyEvidence, environmentBlocked, blockedApiCalls }

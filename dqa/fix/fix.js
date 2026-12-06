@@ -606,6 +606,13 @@ async function fixRun (args, cfg) {
       const item = { defect_id: d.id, rule: d.rule, labels: d.labels.slice(0, 4), problem: d.judge && d.judge.status === 'ok' ? { problem: d.judge.problem, expected: d.judge.expected } : null, attempts: [], trail: [], verified: null }
       item.task_id = task.id; item.target_ids = task.target_ids; item.affected_screens = task.affected_screens
       result.items.push(item)
+      const envBlocked = require('../recipes/journeys').environmentBlocked(d, before.journeys)
+      if (envBlocked) {
+        item.skipped = `검사 환경에서 데이터 요청(${[...envBlocked.blocked, ...envBlocked.unserved].join(', ')})이 ${envBlocked.blocked.length ? '막혀' : '응답을 받지 못해'} 수정 전부터 실패한 사용자 흐름이라 고치지 않습니다. 레시피에 이 경로의 대역(stubs)이나 allow_hosts를 넣거나 실제 환경에서 확인이 필요합니다`
+        item.environment = envBlocked
+        task.status = 'environment'; attemptedTasks--; checkpoint()
+        say(`${d.rule} ${d.labels.slice(0, 2).join(',')}: ${item.skipped}`); save(); continue
+      }
       if (d.judge && d.judge.status === 'ok' && d.judge.verdict !== '결함') { item.skipped = `보고서 에이전트 판정이 "${d.judge.verdict}"라 고치지 않는다`; say(`${d.rule} ${d.labels.slice(0, 2).join(',')}: ${item.skipped}`); save(); continue }
       const sourceRecipe = recipes.find(recipe => recipe.id === d.screen)
       const r = await codeAgent(d, { cfg, srcRoot, srcDir: repoCfg.src_dir, journeyEvidence: relatedJourneyEvidence(d, before.journeys), images: cfg.ollama.repair_images && d.kind === 'design' ? [m.design?.[d.screen]?.png, d.evidence?.[0]?.shot].filter(Boolean).map(f => path.join(runDir, f)) : [], sourceHints: sourceRecipe?.source_hints || [], sourceWindows: sourceRecipe?.source_windows, tryEdits, say, modelOnly, firstEdits: modelOnly ? [] : proposals.get(d.id), targetIds: task.target_ids, taskTargets: targets.filter(x=>task.target_ids.includes(x.id)).map(x=>({id:x.id,screen:x.screen,rule:x.rule,labels:x.labels,values:x.design?.values})), appContracts: plan.contracts, appSources: plan.code_usage, onModelCall: row => { result.timings.push({ stage: 'model_action', task: task.id, ...row }); checkpoint() }, onObservation: o => { (task.observations ||= []).push({at:new Date().toISOString(),...o}); checkpoint() }, onAction: a => { task.decisions.push({ at: new Date().toISOString(), ...a }); checkpoint() }, llm: llmOk.ok })
