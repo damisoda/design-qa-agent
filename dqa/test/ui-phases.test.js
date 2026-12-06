@@ -1,0 +1,26 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { phases } = require('../ui/state')
+
+const info = (st, done = 0, total = 0) => ({ stages: Object.entries(st).map(([key, status]) => ({ key, status })), done, total })
+test('네 단계: 엔진 단계와 수정 기록만으로 정하고, 센 값이 없으면 막대를 움직이지 않는다', () => {
+  const a = phases(info({ prepare: 'running', design: 'pending', interact: 'pending', measure: 'pending', verify: 'pending', judge: 'pending' }), null)
+  assert.deepEqual(a.map(p => p.status), ['now', 'pending', 'pending', 'pending'])
+  assert.equal(a[0].ratio, 0)
+  const b = phases(info({ prepare: 'done', design: 'skipped', interact: 'done', measure: 'running', verify: 'pending', judge: 'pending' }, 3, 7), null)
+  assert.equal(b[1].status, 'now'); assert.equal(b[1].ratio, 3 / 7); assert.equal(b[1].count, '3/7')
+  const c = phases(info({ prepare: 'done', measure: 'done', verify: 'done', judge: 'skipped' }), null, { autofix: false })
+  assert.deepEqual(c.map(p => p.status), ['done', 'done', 'skipped', 'skipped'])
+})
+test('수정과 재검증: 수정 실행과 묶음 비교 기록을 따른다', () => {
+  const done = info({ prepare: 'done', measure: 'done', verify: 'done', judge: 'done' })
+  assert.deepEqual(phases(done, { fix_pipeline: { state: 'running' } }).slice(2).map(p => p.status), ['now', 'pending'])
+  assert.deepEqual(phases(done, { fix_pipeline: { state: 'running' }, fix: { items: [] } }).slice(2).map(p => p.status), ['now', 'now'])
+  assert.deepEqual(phases(done, { fix_pipeline: { state: 'succeeded' }, fix_comparison: { verified: false } }).slice(2).map(p => p.status), ['done', 'failed'])
+  assert.deepEqual(phases(done, { fix_pipeline: { state: 'failed' } }).slice(2).map(p => p.status), ['failed', 'failed'])
+  assert.deepEqual(phases(info({ prepare: 'done', measure: 'failed' }), null).slice(0, 2).map(p => p.status), ['done', 'failed'])
+})
+test('끝난 검사: 진행 중으로 남은 단계를 완료로 닫는다', () => {
+  const p = phases({ stages: [{ key: 'prepare', status: 'done' }, { key: 'measure', status: 'done' }, { key: 'judge', status: 'pending' }], done: 7, total: 7 }, null, { running: false })
+  assert.deepEqual(p.slice(0, 2).map(x => x.status), ['done', 'done'])
+})

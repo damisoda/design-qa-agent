@@ -34,7 +34,37 @@
     return { stages, tasks, message, elapsed: Number.isFinite(start) ? Math.max(0, Math.round((end - start) / 1000)) : 0,
       total: tasks.length, done: tasks.filter(t => t.status === 'done').length, failed: tasks.filter(t => t.status === 'failed').length }
   }
-  const state = { incomplete, reporter, validCombined, coverage, progress }
+  // 화면의 네 단계. progress()의 엔진 단계와 수정 실행 기록만 쓴다. 시간으로 진행률을 지어내지 않는다.
+  // 막대(ratio)는 크기 측정 개수처럼 실제로 센 값이 있을 때만 0과 1 사이 값을 주고, 나머지는 완료 1, 그 밖 0이다
+  const phases = (info, repair, opts = {}) => {
+    const st = Object.fromEntries((info.stages || []).map(s => [s.key, s.status]))
+    const fold = keys => {
+      const v = keys.map(k => st[k]).filter(Boolean)
+      if (v.some(x => x === 'failed' || x === 'incomplete')) return 'failed'
+      if (v.some(x => x === 'running')) return 'now'
+      if (v.length && v.every(x => x === 'done' || x === 'skipped')) return v.every(x => x === 'skipped') ? 'skipped' : 'done'
+      if (v.some(x => x === 'done')) return 'now'
+      return 'pending'
+    }
+    const ended = s => opts.running === false && s === 'now' ? 'done' : s
+    const connect = ended(fold(['prepare', 'design', 'interact']))
+    let detect = fold(['measure', 'verify', 'judge'])
+    if (detect === 'pending' && connect === 'done' && opts.running !== false) detect = 'now'
+    detect = ended(detect)
+    const fp = repair && repair.fix_pipeline
+    const fixState = !fp ? (repair && repair.fix && repair.fix.items ? 'done' : opts.autofix === false ? 'skipped' : 'pending') : fp.state === 'running' ? 'now' : fp.state === 'succeeded' ? 'done' : 'failed'
+    const cmp = repair && repair.fix_comparison
+    const verifyState = cmp ? (cmp.verified ? 'done' : 'failed') : !fp ? (opts.autofix === false ? 'skipped' : 'pending') : fp.state === 'running' && repair.fix && repair.fix.items ? 'now' : fp.state === 'succeeded' ? 'done' : fp.state === 'running' ? 'pending' : 'failed'
+    const counted = info.total ? info.done / info.total : null
+    const ratio = (state, count) => state === 'done' ? 1 : state === 'now' && count !== null ? count : 0
+    return [
+      { key: 'connect', label: '화면 연결', status: connect, ratio: ratio(connect, null) },
+      { key: 'detect', label: '문제 탐지', status: detect, ratio: ratio(detect, counted), count: info.total ? `${info.done}/${info.total}` : '' },
+      { key: 'fix', label: '코드 수정', status: fixState, ratio: ratio(fixState, null) },
+      { key: 'verify', label: '재검증', status: verifyState, ratio: ratio(verifyState, null) }
+    ]
+  }
+  const state = { incomplete, reporter, validCombined, coverage, progress, phases }
   if (typeof module !== 'undefined') module.exports = state
   else root.DqaState = state
 })(typeof window !== 'undefined' ? window : null)
