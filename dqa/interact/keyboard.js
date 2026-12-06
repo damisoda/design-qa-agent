@@ -56,6 +56,14 @@ function detectNativeApp (srcRoot) {
   return false
 }
 
+// 앱 종류를 볼 폴더: 소스 폴더, 그리고 저장소 설정의 앱 폴더(app_dir)와 소스 폴더(src_dir).
+// 아래 폴더를 모두 뒤지지 않는 것은 웹 앞단과 모바일 앱이 함께 있는 저장소에서 웹 화면에 K2를 켜지 않기 위해서다
+function nativeAppSources (src, repoCfg) {
+  if (!src) return []
+  const dirs = repoCfg ? [repoCfg.app_dir, repoCfg.src_dir].filter((d) => typeof d === 'string' && d && d !== '.') : []
+  return [src, ...dirs.map((d) => path.join(src, d))]
+}
+
 // 키보드 처리 코드: 화면을 줄이거나 밀어 올리거나, 키보드를 따라 올라가는 처리
 const KEYBOARD_HANDLING = /\b(KeyboardAvoidingView|KeyboardAwareScrollView|KeyboardAwareFlatList|KeyboardAwareSectionList|KeyboardStickyView|KeyboardToolbar|automaticallyAdjustKeyboardInsets|useAnimatedKeyboard|useKeyboardHandler|useReanimatedKeyboardAnimation|useKeyboardAnimation|keyboardWillShow|keyboardDidShow)\b/
 
@@ -286,4 +294,4 @@ function keyboardCfg (cfg, manifest) {
   return { ...cfg, keyboard: { ...(cfg.keyboard || {}), mode: k.mode, active: true } }
 }
 
-module.exports = { keyboardCfg, filterKeyboardHandled, probeKeyboard, keyboardHeight, detectNativeApp, keyboardHandling, keyboardTargets, keyboardReach, KEYBOARD_HEIGHTS, KEYBOARD_HANDLING }
+module.exports = { keyboardCfg, nativeAppSources, filterKeyboardHandled, probeKeyboard, keyboardHeight, detectNativeApp, keyboardHandling, keyboardTargets, keyboardReach, KEYBOARD_HEIGHTS, KEYBOARD_HANDLING }
