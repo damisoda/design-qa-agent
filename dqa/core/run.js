@@ -10,7 +10,7 @@ const { buildDefects, crossWidth } = require('../measure/cluster')
 const { loadRecipe } = require('../recipes/runner')
 const { compare, applyAccept } = require('../diff/compare')
 const { findCauses, changedHunks, tokenHex, stackCauses } = require('../code/cause')
-const { detectNativeApp, filterKeyboardHandled } = require('../interact/keyboard')
+const { detectNativeApp, nativeAppSources, filterKeyboardHandled } = require('../interact/keyboard')
 const { preflight, judgeOne, ruleSentence, unload, summarizeRun } = require('../judge/ollama')
 const { reportMd, prComment } = require('../report/md')
 const { reportHtml } = require('../report/html')
@@ -70,7 +70,8 @@ async function check (args, cfg) {
   progress.stage('prepare', 'done', '검사할 화면 준비가 끝났습니다')
   // K2 키보드 가림(흉내): React Native·Expo 앱이면 켠다. --keyboard native(소스 없이 켜기)|off|auto, 설정 keyboard.mode
   const kbMode = String(args.keyboard || (cfg.keyboard && cfg.keyboard.mode) || 'auto')
-  const kbNative = kbMode === 'native' || (kbMode === 'auto' && detectNativeApp(t.head.src))
+  // 저장소 뿌리를 소스로 준 경우(앱이 frontend/ 같은 하위 폴더) 저장소 설정의 앱 폴더도 본다
+  const kbNative = kbMode === 'native' || (kbMode === 'auto' && nativeAppSources(t.head.src, t.head.repo && cfg.repos ? cfg.repos[t.head.repo] : null).some(detectNativeApp))
   cfg = { ...cfg, keyboard: { ...(cfg.keyboard || {}), mode: kbMode, active: kbNative } }
   if (!t.repoCfg && t.head.repo && cfg.repos[t.head.repo]) t.repoCfg = { ...cfg.repos[t.head.repo], name: t.head.repo }
   const recipes = (recipeIds.length ? recipeIds : t.recipes || []).map(loadRecipe)

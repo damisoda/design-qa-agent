@@ -6,7 +6,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { createServer } = require('node:http')
 const { launch, newContext } = require('../measure/browser')
-const { probeKeyboard, keyboardHeight, detectNativeApp, keyboardHandling, filterKeyboardHandled, keyboardCfg } = require('../interact/keyboard')
+const { probeKeyboard, keyboardHeight, detectNativeApp, keyboardHandling, filterKeyboardHandled, keyboardCfg, nativeAppSources } = require('../interact/keyboard')
 
 // React Native 웹이 그리는 모양: 화면 높이를 채우는 세로 상자, 머리, 남은 높이를 채우는 스크롤 상자
 const screen = ({ preview = 500, tail = 0, footer = '', fixedRoot = false, buttons = ['수정 저장', '취소'] } = {}) => `<!doctype html>
@@ -136,6 +136,17 @@ test('네이티브 앱 판정: package.json의 react-native나 expo로만 켠다
   fs.writeFileSync(path.join(dir, 'app', 'package.json'), JSON.stringify({ dependencies: { react: '19.0.0', vite: '7.0.0' } }))
   assert.equal(detectNativeApp(path.join(dir, 'app')), false)
   assert.equal(detectNativeApp(null), false)
+})
+
+test('네이티브 앱 판정: 저장소 뿌리를 소스로 주면 저장소 설정의 앱 폴더에서 찾는다', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dqa-mono-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(dir, 'frontend', 'src'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'frontend', 'package.json'), JSON.stringify({ dependencies: { expo: '~57.0.2', 'react-native': '0.86.0' } }))
+  assert.equal(detectNativeApp(dir), false)
+  assert.equal(nativeAppSources(dir, null).some(detectNativeApp), false)
+  assert.equal(nativeAppSources(dir, { app_dir: 'frontend', src_dir: 'frontend/src' }).some(detectNativeApp), true)
+  assert.deepEqual(nativeAppSources(null, { app_dir: 'frontend' }), [])
 })
 
 test('키보드 처리 코드: 원인 파일과 그 파일이 불러오는 파일에서 찾고, 처리 있음·줄여도 가림에 따라 결함을 빼거나 남긴다', (t) => {
