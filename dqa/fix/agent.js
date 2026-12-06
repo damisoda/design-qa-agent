@@ -115,6 +115,20 @@ function findJourneyWindow (srcRoot, srcDir, files, terms) {
   return null
 }
 
+// K2: 측정 방식과 검증 기준, React Native에서 실제로 쓰는 처리 방법. 없는 속성을 지어내지 않도록 이름을 정확히 준다
+function keyboardRepairText (d) {
+  const avoidFails = (d.diag || []).some((g) => g.code === 'keyboard_avoid_fails')
+  return [
+    'Keyboard occlusion (K2) in a React Native screen. The browser reserved the iPhone keyboard height at the bottom: the focused input and its submit button stay under the keyboard and cannot be scrolled above it.',
+    'How the fix is verified: the screen is measured again at full height and with the viewport shrunk by the keyboard height. The defect is resolved only if (a) the cause file or a file it imports actually uses keyboard handling (a <KeyboardAvoidingView behavior=...> element, a ScrollView with automaticallyAdjustKeyboardInsets, or react-native-keyboard-controller components) and (b) in the shrunk viewport the input and button can be scrolled into view.',
+    'There is no keyboardAvoidingView prop on SafeAreaView or View. Do not edit theme or token files. Edit the screen file that renders the TextInput.',
+    avoidFails
+      ? 'Diagnosis: even the shrunk viewport hides them, because the screen uses absolute positions (top: ...) in a fixed-height frame. Wrap the frame that contains the inputs in <ScrollView style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1, minHeight: <bottom of the lowest absolute child + 24> }} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled"> ... </ScrollView> and add ScrollView to the react-native import. Change the opening line, the matching closing line and the import together in one candidate.'
+      : 'Diagnosis: the shrunk viewport shows them, so keyboard avoidance fixes it. If the inputs are inside a ScrollView, add automaticallyAdjustKeyboardInsets to that ScrollView. Otherwise wrap the outermost flex: 1 frame in <KeyboardAvoidingView behavior={Platform.OS === \'ios\' ? \'padding\' : undefined} style={{ flex: 1 }}> ... </KeyboardAvoidingView> and add KeyboardAvoidingView and Platform to the react-native import, in one candidate.',
+    ''
+  ].join('\n')
+}
+
 const BRANCH_HINTS = ['',
   '[이번 갈래의 방향]\n스타일 값(CSS·SCSS 규칙, 인라인·객체 스타일)에서 원인을 찾아 고친다. 다른 갈래에서 실패한 수정은 반복하지 않는다.',
   '[이번 갈래의 방향]\n컴포넌트·마크업(JSX·HTML 구조, 속성, 조건부 표시, 문구를 만드는 코드)에서 원인을 찾아 고친다. 다른 갈래에서 실패한 수정은 반복하지 않는다.']
@@ -272,6 +286,7 @@ async function codeAgent (d, ctx) {
   const formEvidence = ['F2', 'F3'].includes(d.rule)
     ? 'Measured form layout. Read the source that renders the control or validation message and the definitions of its own and parent styles. A flex value can dominate height and a fixed ancestor can clip its children. Preserve inputs, validation behavior and messages. Test any dependent edits as one candidate.\n'
     : ''
+  const keyboardEvidence = d.rule === 'K2' ? keyboardRepairText(d) : ''
   const formContext = require('../code/form-context')
   const button = formContext.buttonPositionSource(d, { srcRoot, srcDir })
   const movement = button ? button.position.design - button.position.impl : 0
@@ -279,10 +294,10 @@ async function codeAgent (d, ctx) {
     ? `Target: ${d.labels.join(', ')}. Browser top: ${button.position.impl}px. Figma top: ${button.position.design}px. Move the button ${movement > 0 ? 'down' : 'up'} by ${Math.abs(movement)}px. Signed change: ${movement}px. Its existing style is styles.${button.key} in ${button.file}. Use the numbered source to choose the property and compute its new value.`
     : localJourney
     ? `Browser failure: ${d.labels.join(', ')}.\n${d.evidence[0]?.text || ''}\n${journeyEvidence}\nExisting source matches:\n${journeyAnchors}\n${journeyFiles}\n${sourceFiles}\nRead the source around the best match before choosing an edit.`
-    : formEvidence + fact
+    : keyboardEvidence + formEvidence + fact
   const prior = attempts.filter((a) => a.edits).map((a) => `- 이전 수정안 ${a.edits[0].file}:${a.edits[0].line} "${a.edits[0].replace.trim().slice(0, 120)}" → ${brief(a)}`).join('\n')
   // 갈래(branch): 같은 사실에서 방향을 달리한 독립 시도를 차례로 돌리고, 검증을 통과한 첫 수정을 채택한다. 기본 1갈래 = 기존 동작
-  const initialWindows = [...journeyWindows, ...formContext.formSourceWindows(d, { srcRoot, srcDir }), ...(button?.windows || [])]
+  const initialWindows = [...journeyWindows, ...formContext.formSourceWindows(d, { srcRoot, srcDir }), ...require('../code/keyboard-context').keyboardSourceWindows(d, { srcRoot, srcDir }), ...(button?.windows || [])]
   const nBranch = Math.max(1, Math.min(BRANCH_HINTS.length, Number(process.env.DQA_BRANCHES || cfg.fix?.branches || 1)))
   const tried = new Set(attempts.filter((a) => a.edits).map((a) => a.edits[0].replace.replace(/\s+/g, ' ').trim()))
   const scopes = require('./scoped-style').scopeEvidence(ctx)
