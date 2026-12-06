@@ -36,6 +36,17 @@ test('quick probe selects a measured overflow size, never design/click/cross-wid
   assert.equal(quickTarget([d], [d.id], recipes, [[430, 932]]), null)
 })
 
+test('글자 대비와 가려짐은 대상 화면만 먼저 재고, 폼, 키보드, 사용자 흐름 결함은 전체 검증을 한다', () => {
+  const recipes = [{ id: 'home' }, { id: 'report' }, { id: 'family' }, { id: 'walk' }], sizes = [[390, 844]]
+  const tab = screen => ({ id: `${screen}-A2-x`, screen, rule: 'A2', widths: [{ w: 390, h: 844 }] })
+  const q = quickTarget([tab('home'), tab('report'), tab('family')], ['home-A2-x', 'report-A2-x', 'family-A2-x'], recipes, sizes)
+  assert.deepEqual(q.recipes.map(r => r.id), ['home', 'report', 'family'])
+  assert.deepEqual(q.ids, ['home-A2-x', 'report-A2-x', 'family-A2-x'])
+  assert.ok(quickTarget([{ ...tab('walk'), rule: 'R4' }], ['walk-A2-x'], recipes, sizes))
+  for (const rule of ['K2', 'F3', 'J1']) assert.equal(quickTarget([{ ...tab('home'), rule }], ['home-A2-x'], recipes, sizes), null)
+  assert.equal(quickTarget([{ ...tab('home'), kind: 'journey' }], ['home-A2-x'], recipes, sizes), null)
+})
+
 test('stage timings preserve exceptions and successful return values', async () => {
   const rows = []; const timed = timer(rows)
   assert.equal(await timed('ok', async () => 42), 42)

@@ -28,17 +28,24 @@ function reusable (entry, key) {
     !(entry.after.journeys || []).some(j => !j.ok))
 }
 
-function quickTarget (targets, targetIds, recipes, sizes) {
+// 수정안을 전체 화면으로 재기 전에 대상 결함이 있는 화면만 먼저 잰다. 결함이 남으면 전체 검증을 건너뛴다.
+// 한 화면 측정만으로 판정할 수 있는 규칙만 쓴다: 넘침(R1), 글자 대비(A2), 가려짐(R4).
+// 여러 크기 비교, 시안 비교, 상호작용(폼 탐색, 키보드, 사용자 흐름)이 필요한 규칙은 전체 검증을 그대로 한다
+const QUICK_RULES = new Set(['R1', 'A2', 'R4'])
+function quickTarget (targets, targetIds, recipes, sizes, limit = 3) {
   const ds = targets.filter(d => targetIds.includes(d.id))
-  // Cross-width, design and interaction rules require their complete checks.
-  if (!ds.length || ds.some(d => d.rule !== 'R1' || d.kind)) return null
+  if (!ds.length || ds.some(d => !QUICK_RULES.has(d.rule) || d.kind)) return null
   const options = ds.flatMap(d => (d.widths || []).map(w => ({ d, w })))
     .filter(({ w }) => sizes.some(s => s[0] === w.w && s[1] === w.h))
     .sort((a, b) => (b.w.px || 0) - (a.w.px || 0))
   const pick = options[0]
   if (!pick) return null
-  const recipe = recipes.find(r => r.id === pick.d.screen)
-  return recipe ? { recipe, size: [pick.w.w, pick.w.h], ids: ds.filter(d => d.screen === recipe.id && d.widths.some(w => w.w === pick.w.w && w.h === pick.w.h)).map(d => d.id) } : null
+  const size = [pick.w.w, pick.w.h]
+  const atSize = d => (d.widths || []).some(w => w.w === size[0] && w.h === size[1])
+  const screens = [...new Set([pick.d.screen, ...ds.filter(atSize).map(d => d.screen)])].slice(0, limit)
+  const picked = screens.map(id => recipes.find(r => r.id === id)).filter(Boolean)
+  if (!picked.length) return null
+  return { recipe: picked[0], recipes: picked, size, ids: ds.filter(d => screens.includes(d.screen) && atSize(d)).map(d => d.id) }
 }
 
 module.exports = { sourceDigest, reusable, quickTarget }

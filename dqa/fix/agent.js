@@ -8,7 +8,7 @@ const { facts, askJSON, numbersOk } = require('../judge/ollama')
 const ACTION = {
   type: 'object',
   properties: {
-    action: { type: 'string', enum: ['read', 'search', 'replan', 'style', 'rn_style', 'jsx_prop', 'rn_keyboard', 'edit_lines', 'edit_batch', 'edit', 'give_up'] },
+    action: { type: 'string', enum: ['read', 'search', 'replan', 'style', 'rn_style', 'jsx_prop', 'rn_keyboard', 'rn_color', 'edit_lines', 'edit_batch', 'edit', 'give_up'] },
     file: { type: 'string' }, start: { type: 'integer' }, end: { type: 'integer' },
     selector: { type: 'string' }, property: { type: 'string' }, value: { type: 'string' }, text: { type: 'string' }, scope: { type: 'string' },
     find: { type: 'string' }, replace: { type: 'string' }, why: { type: 'string' },
@@ -165,7 +165,7 @@ function colorScopeOptions (d, scopes) {
 function actionSchema(d,scopes,needsReplan,scopedOnly,reads,local=false){
  const actions = allowedActions(needsReplan,scopedOnly,reads)
  const choices = actions.filter(action => !(local && action === 'edit') &&
-  !(d.kind === 'journey' && ['style', 'rn_style', 'jsx_prop'].includes(action)) && (action !== 'rn_keyboard' || d.rule === 'K2'))
+  !(d.kind === 'journey' && ['style', 'rn_style', 'jsx_prop'].includes(action)) && (action !== 'rn_keyboard' || d.rule === 'K2') && (action !== 'rn_color' || d.rule === 'A2'))
  const properties={...ACTION.properties,action:{type:'string',enum:choices}};
  if(scopedOnly){
   const { color, selectors } = colorScopeOptions(d, scopes);
@@ -287,7 +287,7 @@ async function codeAgent (d, ctx) {
   const formEvidence = ['F2', 'F3'].includes(d.rule)
     ? 'Measured form layout. Read the source that renders the control or validation message and the definitions of its own and parent styles. A flex value can dominate height and a fixed ancestor can clip its children. Preserve inputs, validation behavior and messages. Test any dependent edits as one candidate.\n'
     : ''
-  const keyboardEvidence = d.rule === 'K2' ? keyboardRepairText(d) : ''
+  const keyboardEvidence = d.rule === 'K2' ? keyboardRepairText(d) : d.rule === 'A2' ? require('../code/color-context').colorRepairText(d) : ''
   const formContext = require('../code/form-context')
   const button = formContext.buttonPositionSource(d, { srcRoot, srcDir })
   const movement = button ? button.position.design - button.position.impl : 0
@@ -411,6 +411,8 @@ async function codeAgent (d, ctx) {
         if(res.ok){say('모델 수정 검증 통과: '+brief(res));return {attempts,trail,verified:attempts.length-1}}
         if(edits>=3)break
       }catch(e){obs='수정 실패: '+e.message;needsReplan=!localJourney && !button;trail.push({step:trail.length+1,action:a.action,detail:a.file,result:obs})}
+      // A2는 줄 편집이 실패하면 색 구조 수정으로 돌린다: 위치 추적과 색 계산을 도구가 한다
+      if (d.rule === 'A2' && !String(obs).startsWith('검증 결과: 검증 통과')) { needsReplan = false; obs += '\n\nA2(글자 대비)는 줄을 직접 고치지 말고 다음 행동으로 {"action":"rn_color","file":"<글자를 그리는 파일>","value":"text|background","why":"..."}를 쓰세요. 도구가 색을 정하는 자리를 찾아 기준을 넘는 색을 계산합니다.' }
     } else if (a.action === 'rn_keyboard') {
       if(needsReplan){msgs.push({role:'user',content:'먼저 replan으로 실패 근거와 바꿀 접근을 정하세요'});continue}
       try{
@@ -425,6 +427,21 @@ async function codeAgent (d, ctx) {
         if(res.ok){say('모델 수정 검증 통과: '+brief(res));return {attempts,trail,verified:attempts.length-1}}
         if(edits>=3)break
       }catch(e){obs='구조 수정 실패: '+e.message;needsReplan=true;trail.push({step:trail.length+1,action:a.action,result:obs})}
+    } else if (a.action === 'rn_color') {
+      if(needsReplan){msgs.push({role:'user',content:'먼저 replan으로 실패 근거와 바꿀 접근을 정하세요'});continue}
+      try{
+        // 같은 value를 다시 골라도 시험하지 않은 다음 후보(다른 파일, 다른 자리)를 쓴다
+        const made=require('../code/color-context').colorEdit(d,{srcRoot,srcDir},{mode:a.value,file:a.file,skip:tried})
+        if(!made.proposal)throw Error(made.reason)
+        const es=made.proposal.edits,key=JSON.stringify(es.map(e=>[e.file,e.range.start,e.replace]))
+        if(tried.has(key))throw Error('이미 실패한 동일 색 수정입니다. 다른 value를 고르세요')
+        tried.add(key);edits++
+        const res=await tryEdits(es,`${d.rule} 색 구조 수정 ${edits}(${made.proposal.mode} ${made.proposal.from}→${made.proposal.to})`,targetIds)
+        attempts.push({source:'llm',edits:es,...res});needsReplan=!res.ok;obs='검증 결과: '+brief(res)+(!res.ok&&made.remaining?`\n같은 value의 rn_color를 다시 고르면 아직 시험하지 않은 다른 자리 ${made.remaining}개 중 다음 것을 시험합니다.`:'')
+        trail.push({step:trail.length+1,action:a.action,detail:`${made.proposal.file}:${made.proposal.line} ${made.proposal.mode} ${made.proposal.from}→${made.proposal.to}`,result:brief(res)})
+        if(res.ok){say('모델 수정 검증 통과: '+brief(res));return {attempts,trail,verified:attempts.length-1}}
+        if(edits>=3)break
+      }catch(e){obs='색 수정 실패: '+e.message;needsReplan=true;trail.push({step:trail.length+1,action:a.action,result:obs})}
     } else if (a.action === 'rn_style' || a.action === 'jsx_prop') {
       if(needsReplan){msgs.push({role:'user',content:'먼저 replan으로 실패 근거와 바꿀 접근을 정하세요'});continue}
       try{
