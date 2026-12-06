@@ -6,7 +6,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { createServer } = require('node:http')
 const { launch, newContext } = require('../measure/browser')
-const { probeKeyboard, keyboardHeight, detectNativeApp, keyboardHandling, filterKeyboardHandled } = require('../interact/keyboard')
+const { probeKeyboard, keyboardHeight, detectNativeApp, keyboardHandling, filterKeyboardHandled, keyboardCfg } = require('../interact/keyboard')
 
 // React Native 웹이 그리는 모양: 화면 높이를 채우는 세로 상자, 머리, 남은 높이를 채우는 스크롤 상자
 const screen = ({ preview = 500, tail = 0, footer = '', fixedRoot = false, buttons = ['수정 저장', '취소'] } = {}) => `<!doctype html>
@@ -34,7 +34,9 @@ const pages = {
   '/room': screen({ tail: 400 }), // 아래 여백이 있어 스크롤로 올릴 수 있다
   '/footer': screen({ preview: 40, buttons: [], footer: '<div class="foot" role="button" tabindex="0">완료</div>' }), // 입력칸은 위, 완료 버튼은 화면 아래 고정
   '/fixed-root': screen({ fixedRoot: true }), // 화면 높이가 고정이라 화면을 줄여도 그대로다
-  '/cancel-only': screen({ preview: 40, buttons: ['취소'] }) // 실행 버튼이 없고 입력칸은 위에 있다
+  '/cancel-only': screen({ preview: 40, buttons: ['취소'] }), // 실행 버튼이 없고 입력칸은 위에 있다
+  // 화면 크기가 바뀌면 화면 전체를 다른 구조로 다시 그린다: 줄인 화면에서 같은 요소를 찾을 수 없다
+  '/rerender': screen() + '<script>addEventListener("resize", () => { const r = document.getElementById("root"); const w = document.createElement("section"); w.innerHTML = r.outerHTML; r.replaceWith(w) })</script>'
 }
 
 let browser; let server; let origin; let tmp
@@ -111,6 +113,19 @@ test('K2 정상: 취소 같은 버튼은 실행 버튼으로 보지 않고, 위�
   assert.ok(result.fields.every((f) => f.action === null))
 })
 
+test('K2: 줄인 화면에서 요소를 다시 찾지 못하면 피할 수 있다고 단정하지 않는다', async () => {
+  const { issues } = await probe('/rerender')
+  assert.ok(issues.length >= 1)
+  assert.ok(issues.every((i) => i.diag.code === 'keyboard_avoid_unknown'), JSON.stringify(issues.map((i) => i.diag)))
+})
+
+test('수정 검증 설정: 검사 기록에서 K2가 켜졌으면 다시 켜고, 아니면 설정을 그대로 둔다', () => {
+  const cfg = { keyboard: { heights: { '375x812': 300 } }, other: 1 }
+  assert.deepEqual(keyboardCfg(cfg, { keyboard: { mode: 'auto', active: true } }).keyboard, { heights: { '375x812': 300 }, mode: 'auto', active: true })
+  assert.equal(keyboardCfg(cfg, { keyboard: { mode: 'auto', active: false } }), cfg)
+  assert.equal(keyboardCfg(cfg, {}), cfg)
+})
+
 test('네이티브 앱 판정: package.json의 react-native나 expo로만 켠다', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dqa-native-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
@@ -141,9 +156,10 @@ test('키보드 처리 코드: 원인 파일과 그 파일이 불러오는 파�
     k2('edit', 'Edit.jsx', 'keyboard_no_avoid'),
     k2('join', 'Join.jsx', 'keyboard_no_avoid'),
     k2('join-fixed', 'Join.jsx', 'keyboard_avoid_fails'),
+    k2('join-unknown', 'Join.jsx', 'keyboard_avoid_unknown'),
     { id: 'r1', rule: 'R1', labels: [] }
   ], src)
-  assert.deepEqual(kept.map((d) => d.id), ['edit', 'join-fixed', 'r1'])
+  assert.deepEqual(kept.map((d) => d.id), ['edit', 'join-fixed', 'join-unknown', 'r1'])
   assert.deepEqual(handled.map((h) => h.id), ['join'])
   assert.ok(kept[0].diag.some((g) => g.code === 'keyboard_no_handling_code'))
   assert.equal(kept[1].keyboard_handling.name, 'KeyboardAvoidingView')

@@ -224,6 +224,8 @@ async function probeKeyboard (page, { width, height, safe, cfg, run, tag, shots 
     const avoidF = row.avoid && row.avoid.field ? row.avoid.field.hidden_px : null
     const avoidA = row.avoid && row.avoid.action ? row.avoid.action.hidden_px : null
     const avoidHidden = Math.max(avoidF || 0, avoidA || 0)
+    // 화면을 줄인 뒤 다시 그리면서 요소를 못 찾았으면 피할 수 있는지 모른다: 처리 코드가 있어도 빼지 않는다
+    const avoidUnknown = (fh > 4 && avoidF === null) || (ah > 4 && avoidA === null)
     const main = fh > 4 ? it.field : it.action
     // 입력칸은 보이고 같은 버튼만 가리는 경우는 버튼 하나로 센다
     if (main === it.action && issues.some((x) => x.el.fp === main.fp)) continue
@@ -247,7 +249,9 @@ async function probeKeyboard (page, { width, height, safe, cfg, run, tag, shots 
     }
     issues.push({
       rule: 'K2', metric: 'keyboard_hidden_px', value: Math.max(fh, ah), threshold: 4, text,
-      diag: avoidHidden > 4
+      diag: avoidUnknown
+        ? { code: 'keyboard_avoid_unknown', text: `화면을 키보드만큼 줄인 뒤 다시 그려진 화면에서 이 요소를 찾지 못해 키보드 피하기 처리로 해결되는지 확인하지 못했다. 처리 코드가 있어도 결함으로 남긴다. 키보드 윗선 ${kbTop}px.` }
+        : avoidHidden > 4
         ? { code: 'keyboard_avoid_fails', text: `화면을 키보드만큼 줄여도(키보드 피하기 처리를 흉내) ${avoidHidden}px 가려진다. 처리 코드를 넣어도 이 배치로는 키보드 위로 올라오지 않는다. 아래로 스크롤 여유 ${room.down}px, 키보드 윗선 ${kbTop}px.` }
         : { code: 'keyboard_no_avoid', text: `키보드가 떠도 배치가 그대로면 아래로 스크롤 여유가 ${room.down}px뿐이라 올릴 수 없다(키보드 윗선 ${kbTop}px). 화면을 키보드만큼 줄이면 가려지지 않으므로 키보드 피하기 처리로 해결된다.` },
       el: { ...main, keyboard: { keyboard_px: kb, kb_top: kbTop, field: it.field.label, action: it.action && it.action.label, field_hidden_px: fh, action_hidden_px: ah, avoid_hidden_px: avoidHidden } },
@@ -268,11 +272,18 @@ function filterKeyboardHandled (defects, srcRoot) {
     const files = [...new Set(((d.causes && d.causes.candidates) || []).slice(0, 2).map((c) => c.file))]
     const h = files.length && srcRoot ? keyboardHandling(files, srcRoot) : null
     if (h) d.keyboard_handling = h
-    if (h && !(d.diag || []).some((g) => g.code === 'keyboard_avoid_fails')) { handled.push({ id: d.id, screen: d.screen, labels: d.labels, handling: h }); return false }
+    if (h && !(d.diag || []).some((g) => g.code === 'keyboard_avoid_fails' || g.code === 'keyboard_avoid_unknown')) { handled.push({ id: d.id, screen: d.screen, labels: d.labels, handling: h }); return false }
     if (!h) d.diag = [...(d.diag || []), { code: 'keyboard_no_handling_code', text: files.length ? `원인 후보 ${files.join(', ')}와 그 파일이 불러오는 파일에 키보드 처리 코드(KeyboardAvoidingView, automaticallyAdjustKeyboardInsets 등)가 없다.` : '원인 파일을 찾지 못해 키보드 처리 코드가 있는지 확인하지 못했다.' }]
     return true
   })
   return { kept, handled }
 }
 
-module.exports = { filterKeyboardHandled, probeKeyboard, keyboardHeight, detectNativeApp, keyboardHandling, keyboardTargets, keyboardReach, KEYBOARD_HEIGHTS, KEYBOARD_HANDLING }
+// 수정 검증(fix)은 설정을 새로 읽으므로 검사 기록(manifest)의 K2 켜짐을 다시 넣는다
+function keyboardCfg (cfg, manifest) {
+  const k = manifest && manifest.keyboard
+  if (!k || !k.active) return cfg
+  return { ...cfg, keyboard: { ...(cfg.keyboard || {}), mode: k.mode, active: true } }
+}
+
+module.exports = { keyboardCfg, filterKeyboardHandled, probeKeyboard, keyboardHeight, detectNativeApp, keyboardHandling, keyboardTargets, keyboardReach, KEYBOARD_HEIGHTS, KEYBOARD_HANDLING }
