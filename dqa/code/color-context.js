@@ -476,8 +476,51 @@ function colorBundles (d, ctx, opts = {}) {
   }
   return { proposals: bundles }
 }
+// 레시피 source_hints의 파일(디렉터리는 뺌)과 그 파일이 상대 경로로 import하는 파일. 화면이 실제로 그리는 소스다
+function hintFiles (ctx, hints = []) {
+  const out = new Set()
+  const exts = ['', '.tsx', '.ts', '.jsx', '.js', '/index.tsx', '/index.ts', '/index.js']
+  const resolve = rel => { for (const e of exts) { const f = rel + e; try { if (fs.statSync(path.join(ctx.srcRoot, f)).isFile()) return f } catch {} } return null }
+  for (const h of hints) {
+    if (!/\.[jt]sx?$/.test(h)) continue
+    // 레시피는 저장소 뿌리 기준(frontend/src/...)일 수 있으니 앞 폴더를 하나씩 떼며 찾는다
+    const parts = h.split('/')
+    let file = null
+    for (let i = 0; i < parts.length && !file; i++) file = resolve(parts.slice(i).join('/').replace(/\.[jt]sx?$/, ''))
+    if (!file) continue
+    out.add(file)
+    let text = ''; try { text = fs.readFileSync(path.join(ctx.srcRoot, file), 'utf8') } catch {}
+    for (const m of text.matchAll(/from\s+['"](\.{1,2}\/[^'"]+)['"]/g)) {
+      const f = resolve(path.join(path.dirname(file), m[1]))
+      if (f) out.add(f)
+    }
+  }
+  return out
+}
+
+// 한 작업이 여러 화면의 결함을 묶고 화면마다 그리는 파일이 다르면(돌아오길 홈은 GuardianTabs, 신고 화면은 FigmaFlowTabBar)
+// 한 파일만 고쳐서는 대상 화면 검증을 통과할 수 없다. 화면마다 그 화면 소스에 닿는 첫 수정안을 골라 합친 묶음을 맨 앞에 둔다
+function screenBundles (proposals, ctx) {
+  const screens = Object.entries(ctx.screenHints || {})
+  if (screens.length < 2) return proposals
+  const related = screens.map(([, hints]) => hintFiles(ctx, hints))
+  const fits = (p, files) => p.edits.every(e => files.has(e.file))
+  const picked = []
+  for (const files of related) {
+    const p = proposals.find(x => fits(x, files))
+    if (p && !picked.includes(p)) picked.push(p)
+  }
+  const touches = p => related.some(files => fits(p, files))
+  const ordered = [...proposals.filter(touches), ...proposals.filter(p => !touches(p))]
+  if (picked.length < 2) return ordered
+  const edits = []
+  for (const p of picked) for (const e of p.edits) if (!edits.some(x => x.file === e.file && x.range.start === e.range.start)) edits.push(e)
+  return [{ ...picked[0], edits, why: picked.map(p => p.why).join(' / '), screens: picked.length }, ...ordered]
+}
+
 function colorEdit (d, ctx, opts = {}) {
   const made = colorBundles(d, ctx, opts)
+  if (made.proposals) made.proposals = screenBundles(made.proposals, ctx)
   if (!made.proposals) return made
   const left = made.proposals.filter(p => !opts.skip?.has(proposalKey(p)))
   return left.length ? { proposal: left[0], remaining: left.length - 1 } : { reason: `이 value로 만들 수 있는 수정안 ${made.proposals.length}개를 모두 시험했습니다. 다른 value를 고르세요` }
@@ -499,7 +542,7 @@ function colorRepairText (d) {
 // hybrid 모드용 규칙 수정안: 기본 value로 한 번 만든다
 function colorStructuralEdits (d, ctx) {
   const made = colorBundles(d, ctx, {})
-  return (made.proposals || []).slice(0, 3)
+  return screenBundles(made.proposals || [], ctx).slice(0, 3)
 }
 
-module.exports = { colorEdit, colorProposals, colorBundles, contrastParts, proposalKey, colorRepairText, colorStructuralEdits, contrastFacts, nearestCompliant, ratio, parseColor, hex, COLOR_MODES }
+module.exports = { colorEdit, screenBundles, hintFiles, colorProposals, colorBundles, contrastParts, proposalKey, colorRepairText, colorStructuralEdits, contrastFacts, nearestCompliant, ratio, parseColor, hex, COLOR_MODES }
