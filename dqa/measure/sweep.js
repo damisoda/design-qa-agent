@@ -7,6 +7,7 @@ const { dqaScan, dqaFindScroller, dqaScrollTo, dqaOutline } = require('./inpage'
 const { bandClusters } = require('./cluster')
 const { pool, writeJSON } = require('../core/util')
 const { formInventory, probeForm } = require('../interact/form-states')
+const { probeKeyboard } = require('../interact/keyboard')
 
 const unionBox = (boxes) => ({ left: Math.min(...boxes.map((b) => b.left)), top: Math.min(...boxes.map((b) => b.top)), right: Math.max(...boxes.map((b) => b.right)), bottom: Math.max(...boxes.map((b) => b.bottom)) })
 
@@ -123,6 +124,12 @@ async function measureOne (browser, { origin, recipe, width, height, safe, side,
         const exploration = await probeForm(page, inventory, { run, tag, shots })
         res.exploration = exploration.result
         res.issues.push(...exploration.issues)
+      }
+      // K2 키보드 가림(흉내): 네이티브 앱일 때만. 화면 크기를 잠깐 바꾸므로 다른 측정이 끝난 뒤에 한다
+      if (cfg.keyboard && cfg.keyboard.active && scan.keyboard !== false) {
+        const kb = await probeKeyboard(page, { width, height, safe, cfg, run, tag, shots })
+        res.keyboard = kb.result
+        res.issues.push(...kb.issues)
       }
       res.ok = true
     })()

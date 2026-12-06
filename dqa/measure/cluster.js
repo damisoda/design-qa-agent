@@ -5,7 +5,8 @@ const RULE_NAME = { R1: '넘침', R2: '잘림', R3: '겹침', R4: '가려짐', R
 const SEVERITY = { R1: '높음', R2: '중간', R3: '높음', R4: '높음', R5: '낮음', R6: '중간', R7: '높음', A1: '중간', A2: '중간', D4: '중간', G1: '중간' }
 const FORM_RULES = {
   F2: { name: '지나치게 큰 한 줄 입력칸', severity: '중간' },
-  F3: { name: '가려진 입력 검증 메시지', severity: '높음' }
+  F3: { name: '가려진 입력 검증 메시지', severity: '높음' },
+  K2: { name: '키보드 가림(네이티브 앱)', severity: '높음' }
 }
 
 

@@ -44,6 +44,9 @@ node design/render.js <design.json>                                             
 # 안전영역(노치·홈 인디케이터) 흉내, 첫 화면 한 장만 재기
 node cli.js check --dist <빌드> --recipe cbh/guardian_home --widths notch3        # 또는 --safe 47,34
 node cli.js check --dist <빌드> --recipe cbh/report --widths 375x812 --scroll none
+# 키보드 가림(K2): React Native·Expo 소스면 저절로 켠다. 소스 없이 켜려면 native, 끄려면 off
+node cli.js check --url http://127.0.0.1:8081 --recipe local/edit --src ~/my-app --widths 440x956,375x812 --safe 59,34
+node cli.js check --url http://127.0.0.1:8081 --recipe local/edit --keyboard native
 # 측정 규칙 단위 시험
 node --test test/
 ```
@@ -59,6 +62,7 @@ node --test test/
 | 묶기·재측정 | 같은 줄의 같은 규칙을 한 결함으로, 크기 사이를 이어 붙이고, 한 크기를 다시 열어 확인 | `measure/cluster.js` |
 | 시안 비교 | 시안 프레임 크기로 한 번 더 열어 글자·상자를 시안 노드와 짝짓고 값 비교: T1 문구, M1 글자 빠짐, M2 그림 빠짐, D2 색(반투명은 섞기 전 색·불투명도), D3 글자 스타일(글꼴 미적용 포함), D5 모서리·테두리, L1 정렬(왼쪽·위·아래·가운데), L2 간격, F1 크기 방식(넓힌 화면에서 Fill·고정 확인) | `design/` |
 | 눌러 보기 | `--interact`: 버튼·링크를 하나씩 실제로 눌러 I1 반응 없음 · I2 누르면 오류 · I3 빈 화면·404로 이동 · I4 시안과 다른 목적지. 쓰기 요청은 가짜 응답으로 막고, 지금 화면 링크·선택된 탭은 뺀다. 시안의 프로토타입 연결은 이동 주소 또는 내보낸 목적지 글자와 실제 화면을 비교한다. 목적지를 구별할 정보가 없으면 확인 불가로 기록한다 | `interact/` |
+| 키보드 | K2 키보드 가림(네이티브 앱): 입력칸마다 포커스를 주고 화면 아래에 기기별 키보드 높이(440×956은 iOS 26.5 시뮬레이터에서 잰 345pt, 나머지는 근사값)를 가정한다. 화면을 그대로 둔 채 스크롤로 입력칸과 같은 묶음의 저장·완료 버튼을 키보드 위로 올릴 수 있는지 재고, 못 올리면 화면을 키보드만큼 줄여(KeyboardAvoidingView 흉내) 다시 잰다. 원인 파일이나 그 파일이 불러오는 파일에 키보드 처리 코드가 있고 줄인 화면에서 풀리면 판정에서 뺀다. `--src`가 React Native·Expo면 저절로 켜고, `--keyboard native|off`로 바꾼다 | `interact/keyboard.js` |
 | 비교 | 변경 전과 대조해 새로 생김·악화·기존·해결 | `diff/compare.js` |
 | 원인 | 라벨·aria 글자로 소스 검색(흔한 글자는 낮춤), 스타일 결함은 클래스의 CSS 규칙 줄, 컴포넌트 정의, 함께 쓰는 스타일 모듈, 바뀐 줄 | `code/cause.js` |
 | 수정 요청문 | 결함마다 요소·시안 값·제안 CSS(토큰은 CSS 변수로)·원인 파일:줄을 한 덩어리로(검토 화면 "수정 요청문 복사", 실행 폴더 brief.md). Cursor·Claude Code 같은 도구에 붙여 넣는다 | `design/suggest.js` |
@@ -113,9 +117,10 @@ node --test test/
 ## 아직 없는 것
 
 - main(10-09)처럼 lock이 바뀐 커밋은 npm ci(다운로드)가 필요하다. `--allow-install`을 줄 때만 받는다.
-- 상태(눌림·포커스·비활성)·키보드 검사. 시안의 변형(variant)·상태 프레임 비교.
+- 상태(눌림·포커스·비활성) 검사. 시안의 변형(variant)·상태 프레임 비교.
 - 아이콘(벡터) 노드 짝짓기, Tailwind 클래스 수정(제안 CSS는 요청문으로만), React Native 스타일 객체의 시안 값 수정.
 - 눌러 보기 결함의 자동 수정 검증(다시 눌러 확인)은 아직 없다. 수정 요청문으로 고친다.
+- K2는 Chromium에서 키보드를 흉내 낸다. 실제 키보드의 입력 보조 막대, 한글 자판 높이 차이, 키보드 처리 라이브러리의 실제 동작은 재지 않는다. 키보드 높이는 440×956만 시뮬레이터에서 쟀고 나머지 크기는 근사값이다(설정 `keyboard.heights`로 바꾼다). 웹 페이지의 키보드 가림은 `--device ios`의 K1이 맡는다.
 - Figma REST 가져오기는 모의 응답 시험만 확인했다. 실제 Figma 데스크톱 플러그인 가져오기는 검증했다.
 
 

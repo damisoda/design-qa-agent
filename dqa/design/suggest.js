@@ -156,6 +156,9 @@ function brief (d, { title, vars } = {}) {
   if (d.kind === 'design' && d.rule === 'M2') lines.push('- 방향: 시안의 그림이 그 자리에 없다. 그림 파일 경로·불러오기 실패·조건부 렌더링을 확인한다')
   if (d.kind === 'design' && (d.design.values || []).some((v) => v.font_kind === 'missing')) lines.push('- 방향: 시안 글꼴 파일을 불러오지 않아 대체 글꼴로 그려진다. @font-face나 <link>로 글꼴을 불러온다(글꼴 이름만 적으면 설치된 컴퓨터에서만 보인다)')
   if (d.kind === 'design' && (d.design.values || []).some((v) => v.font_kind === 'blocked')) lines.push('- 방향: 구현은 외부 글꼴을 불러오지만 검사 중에는 외부 요청을 막아 적용 여부를 확인하지 못했다. 실제 화면에서 글꼴이 적용되는지 보거나, 글꼴 파일을 프로젝트에 넣어(self-host) 다시 검사한다')
+  if (d.rule === 'K2') lines.push((d.diag || []).some((g) => g.code === 'keyboard_avoid_fails')
+    ? '- 방향: 화면을 키보드만큼 줄여도 가린다. 고정 높이 배치를 스크롤되게 바꾸거나(ScrollView), 실행 버튼을 키보드 위로 따라 올라오게(KeyboardStickyView 등) 한다'
+    : '- 방향: 키보드가 뜰 때 화면을 줄이거나 밀어 올리는 처리를 넣는다. iOS는 KeyboardAvoidingView(behavior="padding")로 감싸거나 ScrollView에 automaticallyAdjustKeyboardInsets를 준다. 저장 버튼이 맨 아래면 키보드를 따라 올라오게 한다')
   if (d.rule === 'G1') lines.push(`- 방향: 기호 글자를 SVG 아이콘(시안 아이콘을 내보낸 것)이나 앱에 넣은 아이콘 글꼴로 바꾼다. 기호 글자는 폰 글꼴에 없으면 □로 깨지고, 기기마다 모양·크기가 다르다`)
   if (d.kind === 'interact' && d.interact && d.interact.design_only) lines.push(`- 방향: 시안의 누름 연결을 구현한다. 이 요소를 button(또는 href 있는 a)으로 만들고 누름 처리기(시안 연결 대상)로 잇는다. 지금은 ${d.interact.why_not}`)
   if (d.kind === 'interact') lines.push(`- 방향: ${d.rule === 'I1' ? '누름 처리기(onClick·href·라우터 연결)가 없거나 빈 함수인지, 위에 투명한 요소가 덮여 있는지 확인한다' : d.rule === 'I2' ? '누를 때 나는 스크립트 오류를 고친다(콘솔 오류 참고)' : '이동하는 경로(라우트)가 실제로 있는지, 그 화면이 내용을 그리는지 확인한다'}`)
