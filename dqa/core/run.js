@@ -10,6 +10,7 @@ const { buildDefects, crossWidth } = require('../measure/cluster')
 const { loadRecipe } = require('../recipes/runner')
 const { compare, applyAccept } = require('../diff/compare')
 const { findCauses, changedHunks, tokenHex, stackCauses } = require('../code/cause')
+const { detectNativeApp, filterKeyboardHandled } = require('../interact/keyboard')
 const { preflight, judgeOne, ruleSentence, unload, summarizeRun } = require('../judge/ollama')
 const { reportMd, prComment } = require('../report/md')
 const { reportHtml } = require('../report/html')
@@ -52,6 +53,7 @@ function confidence (d) {
 
 async function check (args, cfg) {
   if (args.explore) cfg = { ...cfg, explore_forms: true }
+  if (args.keyboard !== undefined && !['auto', 'native', 'off'].includes(String(args.keyboard))) throw new Error('--keyboard는 auto, native, off 중 하나다')
   const recipeIds = String(args.recipe || '').split(',').filter(Boolean)
   require('../server/local-selection').validateCheckScope(recipeIds, args)
   if (!recipeIds.length && !args.repo && !args.local) throw new Error('--recipe가 필요하다(dqa recipe list)')
@@ -66,6 +68,10 @@ async function check (args, cfg) {
     throw e
   }
   progress.stage('prepare', 'done', '검사할 화면 준비가 끝났습니다')
+  // K2 키보드 가림(흉내): React Native·Expo 앱이면 켠다. --keyboard native(소스 없이 켜기)|off|auto, 설정 keyboard.mode
+  const kbMode = String(args.keyboard || (cfg.keyboard && cfg.keyboard.mode) || 'auto')
+  const kbNative = kbMode === 'native' || (kbMode === 'auto' && detectNativeApp(t.head.src))
+  cfg = { ...cfg, keyboard: { ...(cfg.keyboard || {}), mode: kbMode, active: kbNative } }
   if (!t.repoCfg && t.head.repo && cfg.repos[t.head.repo]) t.repoCfg = { ...cfg.repos[t.head.repo], name: t.head.repo }
   const recipes = (recipeIds.length ? recipeIds : t.recipes || []).map(loadRecipe)
   const slug = `${t.head.ref}${t.base ? '_vs_' + t.base.ref : ''}`
@@ -78,6 +84,7 @@ async function check (args, cfg) {
     llm: { mode: args.llm || 'auto' }, stages: {}, failures: [], status: 'running'
   }
   if (cfg.explore_forms) m.exploration = { forms: true }
+  m.keyboard = { mode: kbMode, active: kbNative, reason: kbMode === 'off' ? '--keyboard off' : kbMode === 'native' ? '--keyboard native' : kbNative ? '소스가 React Native·Expo 앱' : t.head.src ? '네이티브 앱이 아님(웹 페이지는 --device ios의 K1을 쓴다)' : '소스 폴더가 없어 앱 종류를 모름(--src 또는 --keyboard native)', handled: [] }
   writeJSON(run.file('recipe-snapshot.json'), recipes)
   if (t.build) m.build = t.build
   if (t.local) {
@@ -316,6 +323,13 @@ async function check (args, cfg) {
       }
       run.event('cause', `원인 후보: ${defects.filter((d) => d.causes.candidates.length).length}/${defects.length}건${changed ? `, 바뀐 파일 ${changed.size}개 반영` : ''}`)
     })
+    // K2: 원인 파일(과 그 파일이 불러오는 프로젝트 파일)에 키보드 처리 코드가 있고, 화면을 키보드만큼 줄인 흉내에서 가리지 않으면
+    // 실제 기기에서는 처리 코드가 피하게 해 준다고 보고 결함에서 뺀다(보고서에 따로 적는다). 줄여도 가리면 처리가 있어도 결함이다
+    if (defects.some((d) => d.rule === 'K2')) {
+      const k = filterKeyboardHandled(defects, t.head.src)
+      defects = k.kept; m.keyboard.handled.push(...k.handled)
+      if (k.handled.length) run.event('cause', `키보드 처리 코드가 있어 K2 판정에서 뺀 항목 ${k.handled.length}건`)
+    }
     for (const d of defects) d.confidence = confidence(d)
     writeJSON(run.file('defects.json'), defects)
 
