@@ -61,30 +61,31 @@ async function checks (cfg) {
 
 // 사용자 화면용 진단(GET /api/doctor?profile=user). 개발용 checks와 따로 둔다.
 // 맥미니 터널, Dify 중계기, SSH 메모리, 저장소 클론처럼 이 팀 개발 환경에만 있는 항목은 넣지 않는다.
-// 행: { id, group, name, ok, detail, fix, optional, blocked_by }. optional이 참인 행은 실패해도 검사를 막지 않는다.
+// 행: { id, group, name, ok, detail, fix, commands, verify, optional, blocked_by }. optional이 참인 행은 실패해도 검사를 막지 않는다.
+// commands는 고칠 때 터미널에 넣을 명령, verify는 [확인 명령, 기대하는 결과]. 둘 다 실패한 행에만 붙인다
 async function userChecks (cfg) {
   const rows = []
-  const add = (row) => rows.push({ optional: false, blocked_by: null, fix: '', ...row, fix: row.ok ? '' : (row.fix || '') })
+  const add = (row) => rows.push({ optional: false, blocked_by: null, fix: '', ...row, fix: row.ok ? '' : (row.fix || ''), commands: row.ok ? [] : (row.commands || []), verify: row.ok ? null : (row.verify || null) })
   const chrome = findChrome()
-  add({ id: 'browser', group: '화면 측정', name: '화면을 띄울 브라우저', ok: !!chrome, detail: chrome ? '찾음' : '찾지 못함', fix: '터미널에서 npx playwright install chromium-headless-shell 을 실행하세요. 브라우저를 내려받습니다.' })
+  add({ id: 'browser', group: '화면 측정', name: '화면을 띄울 브라우저', ok: !!chrome, detail: chrome ? '찾음' : '찾지 못함', fix: '터미널에서 npx playwright install chromium-headless-shell 을 실행하세요. 브라우저를 내려받습니다.', commands: ['npx playwright install chromium-headless-shell'] })
   let pw = null; try { pw = require('playwright-core/package.json').version } catch (e) {}
-  add({ id: 'driver', group: '화면 측정', name: '브라우저 제어 모듈', ok: !!pw, detail: pw ? `버전 ${pw}` : '없음', fix: 'dqa 폴더에서 npm install 을 실행하세요.' })
+  add({ id: 'driver', group: '화면 측정', name: '브라우저 제어 모듈', ok: !!pw, detail: pw ? `버전 ${pw}` : '없음', fix: 'dqa 폴더에서 npm install 을 실행하세요.', commands: ['npm install'] })
   const rg = sh('rg', ['--version'])
-  add({ id: 'rg', group: '원인 찾기', name: '코드 검색 도구(ripgrep)', ok: !!rg, detail: rg ? rg.split('\n')[0] : '없음', fix: 'brew install ripgrep 으로 설치하세요. 없으면 원인 파일 후보를 찾지 못합니다.', optional: true })
+  add({ id: 'rg', group: '원인 찾기', name: '코드 검색 도구(ripgrep)', ok: !!rg, detail: rg ? rg.split('\n')[0] : '없음', fix: 'brew install ripgrep 으로 설치하세요. 없으면 원인 파일 후보를 찾지 못합니다.', commands: ['brew install ripgrep'], verify: ['rg --version', '버전 번호가 나오면 됩니다.'], optional: true })
   const o = cfg.ollama || {}
   let host = ''; try { host = new URL(o.url).hostname } catch (e) {}
   const tags = o.url ? await getJSON(`${o.url}/api/tags`, 4000) : null
-  add({ id: 'ollama', group: '문제 설명 모델', name: '로컬 모델 서버(Ollama) 응답', ok: !!tags, detail: `${o.url || '주소 없음'} ${tags ? '응답함' : '응답 없음'}(설정: ${cfg.ollama_from || 'config/default.json'})`, fix: 'Ollama 앱을 켜거나 터미널에서 ollama serve 를 실행하세요. 다른 주소의 Ollama를 쓰려면 dqa/config/local.json에 {"ollama": {"url": "http://127.0.0.1:11434", "model": "모델 이름"}}을 쓰거나 DQA_OLLAMA_URL을 지정한 뒤 서버를 다시 켜세요.', optional: true })
+  add({ id: 'ollama', group: '문제 설명 모델', name: '로컬 모델 서버(Ollama) 응답', ok: !!tags, detail: `${o.url || '주소 없음'} ${tags ? '응답함' : '응답 없음'}(설정: ${cfg.ollama_from || 'config/default.json'})`, fix: 'Ollama 앱을 켜거나 터미널에서 ollama serve 를 실행하세요. 다른 주소의 Ollama를 쓰려면 dqa/config/local.json에 {"ollama": {"url": "http://127.0.0.1:11434", "model": "모델 이름"}}을 쓰거나 DQA_OLLAMA_URL을 지정한 뒤 서버를 다시 켜세요.', commands: ['ollama serve'], verify: ['ollama --version', '버전 번호가 나오면 됩니다.'], optional: true })
   const selected = tags && (tags.models || []).find(m => m.name === o.model || m.model === o.model)
-  add({ id: 'model', group: '문제 설명 모델', name: '설명에 쓸 모델', ok: !!selected, detail: !tags ? '서버 응답을 기다림' : selected ? o.model : `${o.model} 없음`, fix: `ollama pull ${o.model} 로 모델을 받으세요.`, optional: true, blocked_by: tags ? null : 'ollama' })
+  add({ id: 'model', group: '문제 설명 모델', name: '설명에 쓸 모델', ok: !!selected, detail: !tags ? '서버 응답을 기다림' : selected ? o.model : `${o.model} 없음`, fix: `ollama pull ${o.model} 로 모델을 받으세요.`, commands: [`ollama pull ${o.model}`], verify: ['ollama list', `목록에 ${o.model}이 있으면 됩니다.`], optional: true, blocked_by: tags ? null : 'ollama' })
   const ps = selected ? await getJSON(`${o.url}/api/ps`, 4000) : null
   const others = ps ? (ps.models || []).map(m => m.name).filter(n => n !== o.model) : []
-  add({ id: 'others', group: '문제 설명 모델', name: '다른 모델이 메모리를 쓰는지', ok: !!ps && !others.length, detail: !selected ? '모델 확인을 기다림' : !ps ? '확인하지 못함' : others.length ? `올라간 모델: ${others.join(', ')}` : '없음', fix: '다른 모델을 내린 뒤 다시 확인하세요(ollama stop 모델이름).', optional: true, blocked_by: selected ? null : 'model' })
+  add({ id: 'others', group: '문제 설명 모델', name: '다른 모델이 메모리를 쓰는지', ok: !!ps && !others.length, detail: !selected ? '모델 확인을 기다림' : !ps ? '확인하지 못함' : others.length ? `올라간 모델: ${others.join(', ')}` : '없음', fix: '다른 모델을 내린 뒤 다시 확인하세요.', commands: others.map(n => `ollama stop ${n}`), verify: ['ollama ps', `목록이 비거나 ${o.model}만 남으면 됩니다.`], optional: true, blocked_by: selected ? null : 'model' })
   const local = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)
   const remote = !!(selected && (selected.remote_model || selected.remote_host))
   add({ id: 'remote', group: '문제 설명 모델', name: '모델이 이 컴퓨터 밖에서 돌지 않는지', ok: !!selected && !remote && (local || !o.local_only), detail: !selected ? '모델 확인을 기다림' : remote ? '외부에서 추론하는 모델' : local ? '이 컴퓨터의 주소' : `원격 주소(${host})로 연결됨`, fix: remote ? '외부 추론 모델 대신 로컬 모델을 고르세요.' : '설정의 Ollama 주소를 확인하세요.', optional: true, blocked_by: selected ? null : 'model' })
   const gh = sh('gh', ['auth', 'status'])
-  add({ id: 'github', group: 'GitHub', name: 'GitHub 로그인', ok: gh !== null, detail: gh !== null ? '로그인됨' : '로그인 안 됨 또는 gh 없음', fix: '터미널에서 gh auth login 을 실행하세요. 초안 PR을 만들 때만 필요합니다.', optional: true })
+  add({ id: 'github', group: 'GitHub', name: 'GitHub 로그인', ok: gh !== null, detail: gh !== null ? '로그인됨' : '로그인 안 됨 또는 gh 없음', fix: '터미널에서 gh auth login 을 실행하세요. 초안 PR을 만들 때만 필요합니다.', commands: ['gh auth login'], verify: ['gh auth status', 'Logged in이 보이면 됩니다.'], optional: true })
   return rows
 }
 
