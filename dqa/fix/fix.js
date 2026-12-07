@@ -547,7 +547,10 @@ async function fixRun (args, cfg) {
               })),
               failed_sizes: after.failed || 0
             }
-            verdict.coverage_errors = [...require('./comparison').coverage(before, after), ...require('../recipes/journeys').journeyRegressions(before.journeys,after.journeys,final)]
+            const envJourneys = []
+            verdict.coverage_errors = [...require('./comparison').coverage(before, after), ...require('../recipes/journeys').journeyRegressions(before.journeys,after.journeys,final,envJourneys)]
+            // 검사 환경 탓으로 수정 전부터 실패한 흐름은 검증 실패로 세지 않고 근거로만 남긴다
+            if (envJourneys.length) verdict.environment_journeys = envJourneys
             verdict.journeys = after.journeys || []
             if (!verdict.ok || verdict.coverage_errors.length) {
               const newlyFailed = verdict.journeys.filter(j => !j.ok && before.journeys.some(b => b.ok && b.id === j.id && b.screen === j.screen && b.size === j.size))
