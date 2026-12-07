@@ -471,6 +471,7 @@ async function fixRun (args, cfg) {
       ...require('../code/placeholder-context').placeholderContrastEdits(d, { srcRoot, srcDir: repoCfg.src_dir }),
       ...require('../code/form-context').formStructuralEdits(d, { srcRoot, srcDir: repoCfg.src_dir }),
       ...require('../code/keyboard-context').keyboardStructuralEdits(d, { srcRoot, srcDir: repoCfg.src_dir }),
+      ...(d.rule === 'A2' ? require('../code/color-context').colorStructuralEdits(d, { srcRoot, srcDir: repoCfg.src_dir }) : []),
       ...require('./source-edit').svgColorEdits(d,srcRoot), ...ruleEdits(d, srcRoot), ...cssRuleEdits(d, srcRoot), ...require('./struct-edits').structEdits(d, srcRoot, setDecls), ...textEdits(d, srcRoot)]]))
     const { groupTargets, designContracts, finalState, componentUsages } = require('./app-plan')
     const plan = { schema: 1, run_id: runId, status: 'running', policy: 'all-registered-screens', budgets: { tasks: cfg.fix.max_defects, model_steps_per_task: 12, edits_per_task: 3 }, screens: recipes.map(r => r.id), sizes, contracts: designContracts(designs), code_usage: componentUsages(srcRoot, recipes), tasks: require('./app-plan').prioritize(groupTargets(targets, proposals, recipes.map(r => r.id)), targets), started_at: new Date().toISOString() }
@@ -517,14 +518,22 @@ async function fixRun (args, cfg) {
           } else {
             const quick = !final && !repoCfg.runtime && cfg.performance?.fail_fast_overflow ? perf.quickTarget(targets, targetIds, recipes, sizes) : null
             if (quick) {
-              const probe = await timed('target_probe', () => measureBuild(browser, path.join(appDir, outDir), [{ ...quick.recipe, journeys: [] }], [quick.size], ev, cfg, `probe${attemptNo}`, null, null), { attempt: attemptNo })
+              const probe = await timed('target_probe', () => measureBuild(browser, path.join(appDir, outDir), (quick.recipes || [quick.recipe]).map(r => ({ ...r, journeys: [] })), [quick.size], ev, cfg, `probe${attemptNo}`, null, null), { attempt: attemptNo, screens: (quick.recipes || [quick.recipe]).length })
               const still = quick.ids.filter(id => probe.some(d => d.id === id))
-              if (probe.failed || still.length) {
-                verdict = { ok: false, still, regress: [], fixed: [], failed_sizes: probe.failed || 0, error: probe.failed ? '대상 크기 재측정 실패' : '기존 넘침이 남아 전체 검증 전에 수정을 되돌립니다', validation_scope: 'target-only', after: [] }
+              // 측정 실패는 수정 탓이 아닐 수 있으므로 전체 검증으로 넘긴다. 결함이 그대로 남을 때만 되돌린다
+              if (still.length) {
+                const kind = targets.find(d => d.id === still[0])?.rule === 'R1' ? '넘침' : '결함'
+                verdict = { ok: false, still, regress: [], fixed: [], failed_sizes: probe.failed || 0, error: `대상 화면만 먼저 재 보니 기존 ${kind}이 남아 전체 검증 전에 수정을 되돌립니다`, validation_scope: 'target-only', after: [] }
                 say(verdict.error)
               }
             }
             if (!verdict.error) after = await timed(final ? 'final_validation' : 'candidate_validation', () => measureBuild(browser, path.join(appDir, outDir), recipes, sizes, ev, cfg, `fix${attemptNo}`, designs, m.interact_summary, m.recipe_sizes, repoCfg), { attempt: attemptNo })
+            // 화면 측정이 한때 실패해 재검증 범위가 빠지면(수정과 무관한 흔들림) 같은 빌드를 한 번 더 잰다
+            if (after && require('./comparison').coverage(before, after).length) {
+              say(`${label}: 재검증 범위 누락(${require('./comparison').coverage(before, after).slice(0, 2).join(' / ')}), 같은 빌드를 한 번 더 잽니다`)
+              const again = await timed('validation_retry', () => measureBuild(browser, path.join(appDir, outDir), recipes, sizes, ev, cfg, `fix${attemptNo}r`, designs, m.interact_summary, m.recipe_sizes, repoCfg), { attempt: attemptNo, final })
+              if (require('./comparison').coverage(before, again).length < require('./comparison').coverage(before, after).length) after = again
+            }
           }
           if (after) {
             verdict = {

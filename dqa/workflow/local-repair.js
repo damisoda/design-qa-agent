@@ -37,9 +37,12 @@ function profileConfig (filename, defaults) {
   const url = new URL(o.url || 'http://127.0.0.1:11434')
   if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname) || url.href !== url.origin + '/' || url.username || url.password) throw Error('Ollama 주소는 이 컴퓨터의 루프백 HTTP 서버여야 합니다')
   if (!/^[a-z0-9][a-z0-9._:/-]{0,100}$/i.test(o.model || '') || /[:\/-]cloud(?:$|[:\/-])/i.test(o.model)) throw Error('로컬에 설치한 Ollama 모델 이름이 필요합니다')
+  // 한 번에 시도할 결함 수. 기본값(config)은 짧은 실행용이라, 앱 전체를 고치려면 프로필에서 늘린다
+  const maxDefects = profile.fix?.max_defects === undefined ? defaults.fix?.max_defects : Number(profile.fix.max_defects)
+  if (profile.fix?.max_defects !== undefined && (!Number.isInteger(maxDefects) || maxDefects < 1 || maxDefects > 200)) throw Error('fix.max_defects는 1~200 사이 정수여야 합니다')
   const cfg = {
     ...defaults, local_snapshots: path.join(STATE, 'repair-snapshots'), mac_mini: null,
-    fix: { ...defaults.fix, scratch: path.join(STATE, 'repair-scratch'), verification_scripts: verificationScripts },
+    fix: { ...defaults.fix, scratch: path.join(STATE, 'repair-scratch'), verification_scripts: verificationScripts, max_defects: maxDefects },
     ollama: { ...defaults.ollama, url: url.origin, model: o.model, local_only: true, num_ctx: o.num_ctx, repair_images: !!o.images, unload_after: false }
   }
   const { parseSizes } = require('../core/run')
