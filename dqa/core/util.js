@@ -16,8 +16,18 @@ const readJSON = (f, dflt) => { try { return JSON.parse(fs.readFileSync(f, 'utf8
 const writeJSON = (f, obj) => { fs.mkdirSync(path.dirname(f), { recursive: true }); const tmp = `${f}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`; try { fs.writeFileSync(tmp, JSON.stringify(obj, null, 1)); fs.renameSync(tmp, f) } finally { fs.rmSync(tmp, { force: true }) } }
 const sha1 = (s) => crypto.createHash('sha1').update(s).digest('hex')
 
+// config/default.json은 저장소 공통 값(맥미니 터널 등)이다. 이 컴퓨터만의 값은 커밋하지 않는 config/local.json에 둔다.
+// 객체 항목은 한 단계만 합친다({"ollama":{"url":...}}는 ollama의 다른 값을 그대로 둔다). 환경 변수가 가장 우선이다.
+function mergeConfig (cfg, local = {}, env = {}) {
+  for (const [k, v] of Object.entries(local)) cfg[k] = v && typeof v === 'object' && !Array.isArray(v) && cfg[k] && typeof cfg[k] === 'object' ? { ...cfg[k], ...v } : v
+  cfg.ollama = cfg.ollama || {}
+  cfg.ollama_from = local.ollama && (local.ollama.url || local.ollama.model) ? 'config/local.json' : 'config/default.json'
+  if (env.DQA_OLLAMA_URL) { cfg.ollama.url = env.DQA_OLLAMA_URL; cfg.ollama_from = 'DQA_OLLAMA_URL' }
+  if (env.DQA_OLLAMA_MODEL) cfg.ollama.model = env.DQA_OLLAMA_MODEL
+  return cfg
+}
 function loadConfig () {
-  const cfg = readJSON(path.join(DQA, 'config', 'default.json'))
+  const cfg = mergeConfig(readJSON(path.join(DQA, 'config', 'default.json')), readJSON(path.join(DQA, 'config', 'local.json'), {}), process.env)
   cfg.repos = readJSON(path.join(DQA, 'config', 'repos.json'), {})
   return cfg
 }
@@ -80,4 +90,4 @@ async function pool (items, n, fn) {
   return out
 }
 
-module.exports = { DQA, ROOT, KNOWLEDGE, RUNS, STATE, home, readJSON, writeJSON, sha1, loadConfig, assertAllowedPath, findChrome, createRun, pool, stamp }
+module.exports = { DQA, ROOT, KNOWLEDGE, RUNS, STATE, home, readJSON, writeJSON, sha1, loadConfig, mergeConfig, assertAllowedPath, findChrome, createRun, pool, stamp }
