@@ -39,19 +39,24 @@ test('canvas.json이 있으면 제목, 크기, 순서를 따르고 없는 파일
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
 
-test('이름으로 시안 자동 연결: 모든 제목에 붙은 앱 이름은 빼고, 시안 하나는 한 화면에만', () => {
-  const screens = [{ id: 's/start', title: '산책 기록 시작' }, { id: 's/login', title: '산책 기록 기존 계정 로그인' }, { id: 's/signup', title: '산책 기록 이메일 가입' }, { id: 's/home', title: '산책 기록 홈' }]
+test('2단계 자동 짝짓기: 모든 제목에 붙은 앱 이름은 빼고, 화면 하나는 한 프레임에만', () => {
+  const { pair } = require('../ui/start')
+  const screens = [{ id: 's/start', title: '산책 기록 시작', path: '/' }, { id: 's/login', title: '산책 기록 기존 계정 로그인', path: '/login' }, { id: 's/signup', title: '산책 기록 이메일 가입', path: '/signup' }, { id: 's/home', title: '산책 기록 홈', path: '/home' }]
   const designs = [{ name: 'd1', frame: '01.1 기존 계정 로그인' }, { name: 'd2', frame: '01.3 이메일 가입' }, { name: 'd3', frame: '02 홈 · 기록 없음' }, { name: 'd4', frame: '03 설정' }]
-  const st = { local: '/p', localInfo: { local: '/p', screens }, designs: {}, recipes: new Set() }
-  assert.equal(ui.autoPair(st, designs), 3)
-  assert.deepEqual(st.designs, { 's/login': 'd1', 's/signup': 'd2', 's/home': 'd3' })
-  assert.ok(!st.designs['s/start'], '맞는 시안이 없으면 비워 둔다')
-  assert.deepEqual([...st.recipes].sort(), ['s/home', 's/login', 's/signup'])
-  // 이미 고른 짝은 바꾸지 않고, 그 시안을 다른 화면에 다시 쓰지 않는다
-  const kept = { local: '/p', localInfo: { local: '/p', screens }, designs: { 's/home': 'd2' }, recipes: new Set(['s/home']) }
-  ui.autoPair(kept, designs)
-  assert.equal(kept.designs['s/home'], 'd2')
-  assert.notEqual(kept.designs['s/signup'], 'd2')
+  const out = pair(designs, screens, [])
+  assert.deepEqual(Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.screen])), { d1: 's/login', d2: 's/signup', d3: 's/home', d4: '' })
+  assert.equal(out.d4.how, 'none', '맞는 화면이 없으면 비워 둔다')
+  // 저장된 연결이 먼저고, 그 화면은 다른 프레임에 다시 쓰지 않는다
+  const kept = pair(designs, screens, [{ id: 's/home', design: 'd2', path: '/home' }])
+  assert.equal(kept.d2.screen, 's/home'); assert.equal(kept.d2.how, 'saved')
+  assert.notEqual(kept.d3.screen, 's/home')
+})
+
+test('2단계 자동 짝짓기: 아티팩트 시안은 만든 파일과 같은 이름의 화면에 먼저 붙는다', () => {
+  const { pair } = require('../ui/start')
+  const screens = [{ id: 'a', title: '01 로그인', path: '/OrigLogin.dc.html' }, { id: 'b', title: '01 로그인', path: '/OrigMain.dc.html' }]
+  const out = pair([{ name: 'x', frame: '01 로그인', file: 'OrigMain.dc.html' }], screens, [])
+  assert.deepEqual(out.x, { screen: 'b', how: 'file' })
 })
 
 test('낱말 점수: 시안 제목의 상태 설명은 감점이 작고, 겹치지 않으면 0', () => {

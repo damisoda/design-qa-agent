@@ -1,7 +1,9 @@
+// GitHub 저장소와 Figma 링크로 검사하는 화면(#/connect, 호스팅 모드의 첫 화면). 새 검사 2단계(화면 확인)와 같은 모양을 쓴다.
+// 쓰는 API: /api/linked-review/figma, /api/linked-review/github, /api/linked-review/start, /api/linked-review/status
+// 저장소는 검사 전에 화면 짝을 미리 받는 API가 없어서, 시작하면 서버가 짝을 짓고 못 찾은 프레임만 여기서 주소를 받는다
 const DqaLinkedReview = (() => {
   const storageKey = 'dqa.linked-review'
-  let saved
-  try { saved = JSON.parse(sessionStorage.getItem(storageKey)) || {} } catch { saved = {} }
+  let saved = {}
   const activeStates = new Set(['queued', 'preparing', 'comparing', 'publishing'])
   const labels = {
     queued: '검사를 준비하고 있습니다', preparing: 'Figma 프레임과 GitHub 코드를 가져오는 중',
@@ -12,144 +14,125 @@ const DqaLinkedReview = (() => {
     interrupted: '실행이 중단됐습니다', publish_failed: '수정안 검증 완료. PR 게시에 실패했습니다.'
   }
   const providers = [
-    ['figma', 'Figma', '디자인 파일 또는 프로젝트 링크', 'https://www.figma.com/design/…'],
-    ['github', 'GitHub', '저장소 링크', 'https://github.com/owner/repo']
+    ['figma', 'Figma 디자인', 'frame', 'Figma 파일 또는 프로젝트 링크', 'https://www.figma.com/design/…'],
+    ['github', 'GitHub 저장소', 'branch', '저장소 링크', 'https://github.com/owner/repo']
   ]
-  const mark = (name) => name === 'Figma'
-    ? '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 12a3.5 3.5 0 1 1 3.5 3.5A3.5 3.5 0 0 1 12 12Z" fill="#3484EF"/><path d="M5 19a3.5 3.5 0 0 1 3.5-3.5H12V19a3.5 3.5 0 1 1-7 0Z" fill="#13A572"/><path d="M5 12a3.5 3.5 0 0 1 3.5-3.5H12v7H8.5A3.5 3.5 0 0 1 5 12Z" fill="#A75CF5"/><path d="M12 1.5h3.5a3.5 3.5 0 1 1 0 7H12Z" fill="#FF8B70"/><path d="M5 5a3.5 3.5 0 0 1 3.5-3.5H12v7H8.5A3.5 3.5 0 0 1 5 5Z" fill="#ED5241"/></svg>'
-    : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="5" r="2.25"/><circle cx="18" cy="5" r="2.25"/><circle cx="6" cy="19" r="2.25"/><path d="M6 7.25v9.5M18 7.25v1.5a4 4 0 0 1-4 4H6"/></svg>'
   const persist = () => { try { sessionStorage.setItem(storageKey, JSON.stringify(saved)) } catch {} }
   let poll
   let version = 0
   const close = () => { version++; clearTimeout(poll) }
+  const MARK = () => (window.DqaResults && window.DqaResults.MARK) || ''
 
   function mount (host, api, esc) {
     close()
     const current = version
-    host.innerHTML = `
-      <main class="linked-review">
-        <div class="linked-heading">
-          <div><h1>Figma와 GitHub 연결</h1><p>시안과 구현을 비교하고, 로컬 AI가 만든 수정안을 같은 화면에서 다시 검사합니다.</p></div>
-          ${document.body.hasAttribute('data-hosted') ? '' : '<a class="btn" href="#/new">로컬 폴더로 검사</a>'}
-        </div>
-        <section class="linked-sources" aria-label="프로젝트 연결">
-          ${providers.map(([key, name, label, placeholder]) => `
-            <section class="linked-source">
-              <div class="linked-provider"><span class="linked-mark">${mark(name)}</span><h2>${name}</h2><span class="linked-tag" id="linked-${key}-state">연결 전</span></div>
-              <label for="linked-${key}-url">${label}</label>
-              <form class="linked-url-row" id="linked-${key}-form">
-                <input type="url" id="linked-${key}-url" placeholder="${placeholder}" required>
-                <button type="submit" class="btn">${name} 연결</button>
-              </form>
-              <p id="linked-${key}-message" class="linked-message" aria-live="polite"></p>
-            </section>`).join('')}
-        </section>
-        <section class="linked-action" aria-label="검사 설정">
-          <div class="linked-settings">
-            <label class="linked-check"><input type="checkbox" id="linked-publish"> 검증을 통과하면 초안 PR 올리기</label>
-            <details>
-              <summary>저장소에 프런트 폴더가 여러 개라면</summary>
-              <label class="linked-folder">프런트 폴더 경로 <input id="linked-app-dir" placeholder="예: apps/web"></label>
-            </details>
+    // 1단계(start.js)에서 연결한 Figma와 저장소를 이어받는다
+    try { saved = JSON.parse(sessionStorage.getItem(storageKey)) || {} } catch { saved = {} }
+    const hosted = document.body.hasAttribute('data-hosted')
+    const stepLabels = ['프로젝트 연결', '화면 확인', '검사 진행', '결과 확인', '변경 승인']
+    const steps = hosted ? '' : `<ol class="steps" aria-label="검사 단계">${stepLabels.map((label, i) => { const n = i + 1; const inner = `<span class="sn">${n < 2 ? Icon('check') : n}</span>${label}`; return n === 2 ? `<li class="now" aria-current="step">${inner}</li>` : n === 1 ? `<li class="done"><a href="#/">${inner}</a></li>` : `<li>${inner}</li>` }).join('<li class="sep" aria-hidden="true"></li>')}</ol>`
+    host.innerHTML = `<div class="rs"><div class="page"><header class="top"><a class="mark" href="${hosted ? '#' : '#/'}" aria-label="DQA 처음 화면">${MARK()}dqa</a>
+      <div class="crumbs">${Icon('branch')}<span>GitHub 저장소</span><span aria-hidden="true">/</span><b id="lr-crumb">Figma와 비교</b></div>${steps}<div class="actions"></div></header>
+      <main class="body">
+        <div class="ph"><div><h1>저장소 화면 확인</h1><p>Figma 프레임과 저장소의 화면 주소를 짝지어 검사합니다. 짝을 찾지 못한 프레임만 주소를 넣으면 됩니다.</p></div></div>
+        <div class="cgrid">
+          <div class="lr-left">
+            <section class="panel connect lr-connect" aria-label="Figma와 저장소 연결">${providers.map(([key, title, icon, label, placeholder]) => `
+              <div class="crow" id="lr-${key}"><span class="cic">${Icon(icon)}</span><div class="cbody">
+                <label class="ct" for="lr-${key}-url">${title}</label>
+                <form class="field" id="lr-${key}-form"><div class="irow2"><input class="input" type="url" id="lr-${key}-url" placeholder="${placeholder}" aria-label="${label}" required><button type="submit" class="btn">연결</button></div>
+                  <p class="err" id="lr-${key}-err" hidden></p></form>
+                <div class="got" id="lr-${key}-got" hidden></div>
+              </div></div>`).join('')}
+            </section>
+            <section class="panel" aria-label="프레임과 화면 주소"><header><h2 id="lr-ptitle">프레임과 화면 주소</h2><span id="lr-pmeta"></span></header><ul class="pairs" id="lr-pairs"><li class="hint lr-empty">검사를 시작하면 서버가 저장소에서 화면 주소를 찾아 프레임과 짝짓습니다.</li></ul></section>
           </div>
-          <button type="button" class="btn primary big" id="linked-start" disabled>비교 및 수정 시작</button>
-        </section>
-        <p id="linked-error" class="linked-error" role="alert"></p>
-        <div id="linked-result"></div>
-      </main>`
+          <aside class="panel sum" aria-labelledby="lr-st"><header><h2 id="lr-st">검사 설정</h2></header>
+            <div class="lr-status" id="lr-status" role="status" aria-live="polite"></div>
+            <dl id="lr-facts"></dl>
+            <div class="szbox"><label class="chk"><input type="checkbox" id="lr-publish">검증을 통과하면 초안 PR 올리기</label>
+              <details class="lr-dir"><summary>저장소에 프런트 폴더가 여러 개라면</summary><label class="flabel" for="lr-app-dir">프런트 폴더 경로</label><input class="input" id="lr-app-dir" placeholder="예: apps/web"></details></div>
+            <div class="foot"><button class="btn primary lg" type="button" id="lr-start">${Icon('play')}검사 시작</button><p class="hint" id="lr-hint" aria-live="polite"></p><p class="err" id="lr-error" role="alert" hidden></p>
+              <div id="lr-links"></div>${hosted ? '' : '<a class="btn ghost" href="#/">연결로 돌아가기</a>'}</div>
+          </aside>
+        </div>
+      </main></div></div>`
     const byId = id => host.querySelector('#' + id)
-    const result = byId('linked-result')
-    const launch = byId('linked-start')
-    const publish = byId('linked-publish')
+    const launch = byId('lr-start')
+    const publish = byId('lr-publish')
     let active = false
+    let missingNow = []
+    const setErr = (id, msg) => { const e = byId(id); e.hidden = !msg; e.innerHTML = msg ? Icon('x') + esc(msg) : '' }
     const sync = () => {
-      launch.disabled = active || !saved.figma || !saved.github
+      const ready = !active && saved.figma && saved.github
+      launch.disabled = !ready
+      launch.innerHTML = Icon('play') + (active ? '검사 중' : missingNow.length ? '주소를 넣고 다시 검사' : '검사 시작')
       publish.disabled = active || !saved.github?.can_publish
       if (!saved.github?.can_publish) publish.checked = false
-      for (const [key] of providers) {
-        byId(`linked-${key}-url`).disabled = active
-        byId(`linked-${key}-form`).querySelector('button').disabled = active
-      }
-    }
-    const providerMessage = (key, message, ok = false) => {
-      byId(`linked-${key}-state`).textContent = ok ? '연결됨' : '연결 전'
-      byId(`linked-${key}-state`).classList.toggle('ready', ok)
-      const note = byId(`linked-${key}-message`)
-      note.textContent = message
-      note.classList.toggle('warning', !ok && !!message)
+      byId('lr-hint').textContent = active ? '검사가 끝나면 결과 보고서로 이어집니다.' : !saved.figma ? 'Figma 디자인을 연결하세요.' : !saved.github ? 'GitHub 저장소를 연결하세요.' : saved.github.can_publish ? '내 브랜치는 바뀌지 않습니다. 작업 사본에서 검사합니다.' : '이 저장소에 쓰기 권한이 없어 초안 PR은 올리지 않습니다.'
+      byId('lr-facts').innerHTML = `<dt>Figma</dt><dd>${saved.figma ? `화면 ${esc(saved.figma.frames)}개` : '연결 전'}</dd><dt>저장소</dt><dd>${saved.github ? esc(saved.github.repo) : '연결 전'}</dd>${saved.github ? `<dt>브랜치</dt><dd class="mono">${esc(saved.github.branch || '')}</dd>` : ''}<dt>내 코드</dt><dd>${publish.checked ? '초안 PR로만 올림' : '바뀌지 않음'}</dd>`
+      if (saved.github) byId('lr-crumb').textContent = saved.github.repo
+      for (const [key] of providers) { byId(`lr-${key}-url`).disabled = active; byId(`lr-${key}-form`).querySelector('button').disabled = active }
     }
     const showProvider = (key) => {
-      const connected = saved[key]
-      if (key === 'figma') providerMessage(key, connected ? `${connected.source === 'figma-mcp' ? 'Figma MCP에서 가져온 ' : ''}화면 ${connected.frames}개` : '', !!connected)
-      else providerMessage(key, connected ? connected.repo + ' / ' + connected.branch + (connected.can_publish ? '' : ' / 읽기 권한') : '', !!connected)
+      const c = saved[key]
+      byId(`lr-${key}`).classList.toggle('done', !!c)
+      byId(`lr-${key}-form`).hidden = !!c
+      const got = byId(`lr-${key}-got`); got.hidden = !c
+      if (c) got.innerHTML = `<span class="ok">${Icon('check')}</span><b class="mono" title="${esc(c.url)}">${esc(key === 'figma' ? c.url.replace(/^https:\/\/(www\.)?figma\.com\/(design|file|proto)\//, '') : c.repo)}</b><span class="m">${key === 'figma' ? `${c.source === 'figma-mcp' ? 'Figma MCP, ' : ''}화면 ${esc(c.frames)}개` : `${esc(c.branch || '')}${c.can_publish ? '' : ', 읽기 권한'}`}</span><button class="linkbtn subtle" type="button" data-undo="${key}" ${active ? 'disabled' : ''}>바꾸기</button>`
     }
     for (const [key] of providers) {
-      const field = byId(`linked-${key}-url`)
-      const form = byId(`linked-${key}-form`)
+      const field = byId(`lr-${key}-url`)
+      const form = byId(`lr-${key}-form`)
       field.value = saved[key]?.url || ''
-      field.oninput = () => {
-        if (saved[key]?.url !== field.value) {
-          if (saved[key]) delete saved.mappings
-          delete saved[key]
-          persist()
-          showProvider(key)
-          sync()
-        }
-      }
       form.onsubmit = async (event) => {
         event.preventDefault()
         const button = form.querySelector('button')
-        button.disabled = true
         const url = field.value.trim()
-        providerMessage(key, '')
-        byId(`linked-${key}-state`).textContent = '확인 중'
+        button.disabled = true; button.textContent = '확인 중'; setErr(`lr-${key}-err`, '')
         try {
           const connected = await api('/api/linked-review/' + key, { url })
-          if (version !== current || field.value.trim() !== url) return
-          saved[key] = connected
-          field.value = connected.url
-          persist()
-          showProvider(key)
+          if (version !== current) return
+          saved[key] = connected; delete saved.mappings; persist()
         } catch (error) {
-          if (version === current && field.value.trim() === url) {
-            delete saved[key]
-            providerMessage(key, error.message)
-            persist()
-          }
-        } finally { button.disabled = false; sync() }
+          if (version !== current) return
+          delete saved[key]; persist(); setErr(`lr-${key}-err`, error.message)
+        } finally { button.disabled = false; button.textContent = '연결'; showProvider(key); sync() }
       }
       showProvider(key)
     }
-    const appFolder = byId('linked-app-dir')
+    host.querySelector('.lr-connect').onclick = e => {
+      const u = e.target.closest('[data-undo]'); if (!u) return
+      const key = u.dataset.undo; delete saved[key]; delete saved.mappings; persist(); showProvider(key); sync(); byId(`lr-${key}-url`).focus()
+    }
+    const appFolder = byId('lr-app-dir')
     appFolder.value = saved.app_dir || ''
+    if (saved.app_dir) host.querySelector('.lr-dir').open = true
     publish.checked = saved.publish === true
+    publish.onchange = () => { saved.publish = publish.checked; persist(); sync() }
     sync()
 
     function update (job) {
       active = activeStates.has(job.state)
-      sync()
       const rows = job.linked || []
       const missing = job.missing || []
-      const isDone = !active
-      const headline = job.state === 'comparing' && job.repair?.state === 'repairing'
-        ? '로컬 AI가 수정하고 다시 검사하는 중'
-        : labels[job.state] || job.state
-      result.innerHTML = `
-        <section class="linked-run" aria-label="실행 결과">
-          <header class="linked-run-heading"><div><h2 role="status">${esc(headline)}</h2>
-          ${rows.length ? `<p>${rows.length}개 화면 연결${missing.length ? `, 확인 필요 ${missing.length}개` : ''}</p>` : ''}</div>
-          <div class="linked-run-links">${job.report_url ? `<a class="btn" href="${esc(job.report_url)}">${isDone ? '최종 보고서' : '진행 상황 보기'}</a>` : ''}
-          ${job.pr?.url ? `<a class="btn primary" href="${esc(job.pr.url)}" target="_blank" rel="noopener noreferrer">GitHub에서 초안 PR 보기</a>` : ''}</div></header>
-          ${job.error ? `<p class="linked-error" role="alert">${esc(job.error)}</p>` : ''}
-          ${job.repair ? `<dl class="linked-stats"><div><dt>발견한 결함</dt><dd>${esc(job.repair.before ?? '—')}</dd></div><div><dt>검증된 수정</dt><dd>${esc(job.repair.fixed ?? '—')}</dd></div><div><dt>사용자 흐름 통과</dt><dd>${esc(job.repair.journeys?.after ?? job.repair.journeys?.before ?? '—')} / ${esc(job.repair.journeys?.total ?? '—')}</dd></div></dl>` : ''}
-          ${rows.length ? `<ul class="linked-matches">${rows.map(row => `<li><span>${esc(row.frame.name)}</span><code>${esc(row.path)}</code><span>${esc(row.frame.width)}px</span></li>`).join('')}</ul>` : ''}
-          ${isDone && missing.length ? `<div class="linked-missing"><h3>주소를 확인할 프레임</h3><p>해당 화면을 열 수 있는 주소를 지정해 다시 검사하세요.</p>
-              <datalist id="linked-routes">${(job.routes || []).map(route => `<option value="${esc(route)}"></option>`).join('')}</datalist>
-              ${missing.map(({ frame, choices }) => {
-                const key = frame.key + ':' + frame.id
-                return `<label><span>${esc(frame.name)} <small>${esc(frame.page)}</small></span><input type="text" data-frame="${esc(key)}" list="linked-routes" placeholder="${esc(choices.join(' / ') || '/products')}" value="${esc(saved.mappings?.[key] || '')}"></label>`
-              }).join('')}</div>` : ''}
-        </section>`
+      missingNow = !active ? missing : []
+      const headline = job.state === 'comparing' && job.repair?.state === 'repairing' ? '로컬 AI가 수정하고 다시 검사하는 중' : labels[job.state] || job.state
+      const tone = active ? 'busy' : ['failed', 'interrupted', 'publish_failed', 'unresolved'].includes(job.state) ? 'bad' : job.state === 'needs_mapping' ? 'warn' : 'ok'
+      byId('lr-status').innerHTML = `<div class="dv ${tone}">${active ? '<i class="spin" aria-hidden="true"></i>' : Icon(tone === 'ok' ? 'check' : tone === 'bad' ? 'x' : 'decide')}<span><b>${esc(headline)}</b>${job.error ? ` ${esc(job.error)}` : ''}</span></div>
+        ${job.repair ? `<dl class="lr-stats"><dt>발견한 결함</dt><dd>${esc(job.repair.before ?? '기록 없음')}</dd><dt>검증된 수정</dt><dd>${esc(job.repair.fixed ?? '기록 없음')}</dd><dt>사용자 흐름 통과</dt><dd>${esc(job.repair.journeys?.after ?? job.repair.journeys?.before ?? '기록 없음')} / ${esc(job.repair.journeys?.total ?? '기록 없음')}</dd></dl>` : ''}`
+      byId('lr-links').innerHTML = `${job.report_url ? `<a class="btn" href="${esc(job.report_url)}">${active ? '진행 상황 보기' : '최종 보고서'}</a>` : ''}${job.pr?.url ? `<a class="btn" href="${esc(job.pr.url)}" target="_blank" rel="noopener noreferrer">GitHub에서 초안 PR 보기</a>` : ''}`
+      byId('lr-ptitle').textContent = rows.length || missing.length ? `프레임 ${rows.length + missing.length}개` : '프레임과 화면 주소'
+      byId('lr-pmeta').textContent = missing.length && !active ? `확인 필요 ${missing.length}개` : ''
+      if (rows.length || missing.length) {
+        byId('lr-pairs').innerHTML = `<datalist id="lr-routes">${(job.routes || []).map(route => `<option value="${esc(route)}"></option>`).join('')}</datalist>` +
+          rows.map(row => `<li><div class="th"><span class="lr-w mono">${esc(row.frame.width)}px</span></div><div class="fn"><b>${esc(row.frame.name)}</b><span>${esc(row.frame.page || '')}</span></div><div class="ar">${Icon('arrow')}</div>
+            <div class="route"><div class="path whole"><input class="input" value="${esc(row.path)}" readonly aria-label="${esc(row.frame.name)}에 짝지은 화면 주소"></div></div><span class="state ok">${Icon('check')}서버가 짝지음</span></li>`).join('') +
+          missing.map(({ frame, choices }) => { const key = frame.key + ':' + frame.id; return `<li class="need"><div class="th"><span class="lr-w mono">${esc(frame.width || '')}${frame.width ? 'px' : ''}</span></div><div class="fn"><b>${esc(frame.name)}</b><span>${esc(frame.page || '')}</span></div><div class="ar">${Icon('arrow')}</div>
+            <div class="route"><label class="flabel" for="lr-m-${esc(frame.id)}">짝을 찾지 못했습니다. 이 화면을 열 주소를 넣으세요</label><div class="path whole"><input class="input" id="lr-m-${esc(frame.id)}" data-frame="${esc(key)}" list="lr-routes" placeholder="${esc(choices.join(' / ') || '/products')}" value="${esc(saved.mappings?.[key] || '')}" ${active ? 'disabled' : ''}></div></div>
+            <span class="state need">${Icon('decide')}주소가 필요함</span></li>` }).join('')
+      }
+      sync()
     }
     async function follow (runId) {
       if (version !== current) return
@@ -160,15 +143,13 @@ const DqaLinkedReview = (() => {
         if (active) poll = setTimeout(() => follow(runId), 1800)
       } catch (error) {
         if (version !== current) return
-        active = false
-        byId('linked-error').textContent = error.message
-        sync()
+        active = false; setErr('lr-error', error.message); sync()
       }
     }
     launch.onclick = async () => {
-      byId('linked-error').textContent = ''
+      setErr('lr-error', '')
       const mappings = { ...saved.mappings }
-      for (const row of result.querySelectorAll('[data-frame]')) {
+      for (const row of host.querySelectorAll('[data-frame]')) {
         if (row.value.trim()) mappings[row.dataset.frame] = row.value.trim()
         else delete mappings[row.dataset.frame]
       }
@@ -189,9 +170,7 @@ const DqaLinkedReview = (() => {
         await follow(run.run_id)
       } catch (error) {
         if (version !== current) return
-        active = false
-        sync()
-        byId('linked-error').textContent = error.message
+        active = false; sync(); setErr('lr-error', error.message)
       }
     }
     if (saved.run) follow(saved.run)

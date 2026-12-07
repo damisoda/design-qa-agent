@@ -9,7 +9,6 @@ const library=require('../design/library')
 const {inspect,connect,validateScope}=require('../server/local-selection')
 const {loadRecipe}=require('../recipes/runner')
 const {toArgs}=require('../server/http')
-const ui=require('../ui/target')
 require('node:test').after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
 function project(name,files){const dir=path.join(tmp,name);for(const [p,s]of Object.entries(files)){fs.mkdirSync(path.dirname(path.join(dir,p)),{recursive:true});fs.writeFileSync(path.join(dir,p),s)}return dir}
 function paths(dir){return discover(dir).screens.map(s=>s.path)}
@@ -75,14 +74,11 @@ test('configured procedures stay intact; added paths persist with project mappin
  const m={id:'manual-1234567890abcdef',manual:true,path:'/book/123',design}
  connect({local:dir,screens:[m]},{});assert.equal(inspect(dir,{}).screens.find(s=>s.id===m.id).path,m.path)
 })
-test('UI shows explicit mappings and rejects missing or cleared mappings instead of reusing preview',()=>{
- const st={local:'/app',localInfo:{local:'/app',screens:[{id:'one',path:'/',title:'Home'},{id:'two',path:'/book',title:'Booking'}]},recipes:new Set(['one','two']),designs:{'':design,one:design,two:design}}
- const ds=[{name:design,frame:'Discover',file:'Example'}]
- assert.equal(ui.payload(st,ds).screens.length,2)
- assert.match(ui.summary(st,ds),/2개 화면/)
- st.designs.two='';assert.throws(()=>ui.payload(st,ds),/연결해/)
- st.recipes=new Set(['two']);assert.equal(ui.binding(st,st.localInfo.screens[1]),'')
- st.local='/different';assert.equal(ui.selected(st),null)
+test('2단계 동적 주소는 자리표시 앞뒤를 나눠 값만 받는다',()=>{
+ const { dynParts } = require('../ui/start')
+ assert.deepEqual(dynParts('/products/:id/edit'),{pre:'/products/',param:'id',rest:'/edit'})
+ assert.deepEqual(dynParts('/booking/[id]'),{pre:'/booking/',param:'id',rest:''})
+ assert.equal(dynParts('/settings'),null)
 })
 
 test('Expo Router uses app screen conventions only when expo-router is declared',()=>{

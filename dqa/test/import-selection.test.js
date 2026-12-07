@@ -67,7 +67,6 @@ test('Figma app launch failure is not replaced by polling hints, and retry prese
   const st={figmaSelecting:true,figmaOpening:false,figmaError:'Figma 앱을 열지 못했습니다',designs:{'':'saved',screen:'saved'}}
   assert.equal(ui.connectionMessage(st,[],true),st.figmaError)
   assert.equal(ui.connectionMessage(st,[{frames:[{id:'1:2'}]}],true),st.figmaError)
-  assert.match(ui.html(st,[{name:'saved',frame:'Saved'}]),/Saved/)
   const c=createFigmaConnection(async()=>{throw new Error('launch failed')})
   await assert.rejects(c.connect({}),/launch failed/)
   assert.equal(c.snapshot().session,null)
