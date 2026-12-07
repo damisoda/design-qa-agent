@@ -125,6 +125,8 @@ async function openLocal (args, cfg) {
 
   say(`작업 폴더 사본 만드는 중(${proj.kind})`)
   const work = snapshotWorking(dir, base)
+  const shim = require('./native-nav').applyShim(work)
+  if (shim) say(`React Navigation 화면 ${shim.screens}개에 검사용 주소를 붙임(사본의 ${shim.file}만)`)
   const wb = await buildSnapshot(work, proj, path.join(base, 'dist-work'), timeout)
   if (!wb.ok) throw new Error(`작업 폴더 빌드 실패: ${(wb.log || '').slice(-600)}`)
   say(`작업 폴더 빌드 ${(wb.ms / 1000).toFixed(1)}초`)
@@ -136,6 +138,7 @@ async function openLocal (args, cfg) {
     if (want !== 'HEAD' || gi.dirty.length) {
       say(`${want} 사본 만드는 중`)
       const r = snapshotRef(dir, gi, want, base, proj, args['allow-install'])
+      require('./native-nav').applyShim(r.snap)
       const rb = await buildSnapshot(r.snap, proj, path.join(base, `dist-ref-${r.sha.slice(0, 12)}`), timeout)
       if (!rb.ok) throw new Error(`${want} 빌드 실패: ${(rb.log || '').slice(-600)}`)
       ref = { ...r, dist: rb.dist, ms: rb.ms }

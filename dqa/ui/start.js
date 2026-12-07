@@ -9,7 +9,7 @@ const DqaStart = (() => {
   }
   const HOW = {
     folder: ['폴더 경로', '/Users/me/work/my-app', '폴더를 복사해 검사합니다. 원래 폴더는 승인 전까지 바뀌지 않습니다.'],
-    repo: ['저장소', 'https://github.com/owner/repo', '작업 사본을 따로 만들어 검사합니다. 내 브랜치는 바뀌지 않습니다.'],
+    repo: ['저장소', 'https://github.com/owner/repo 또는 PR 링크', 'PR 링크를 넣으면 그 PR에서 바뀐 화면만 검사합니다. 내 브랜치는 바뀌지 않습니다.'],
     url: ['주소', 'http://localhost:3000', '이미 실행 중인 화면을 잽니다. 코드를 고치려면 폴더를 연결하세요.']
   }
   const sz = s => String(s).replace('x', '×')
@@ -91,7 +91,7 @@ const DqaStart = (() => {
       b.innerHTML = `<label class="ct" for="figma">Figma 디자인</label>
         <div class="field"><div class="irow2"><input class="input" id="figma" type="url" inputmode="url" autocomplete="off" placeholder="Figma 파일 또는 프레임 링크를 붙여 넣으세요" aria-describedby="figErr figHint" value="${esc(S.url || '')}" ${L.err.figma ? 'aria-invalid="true"' : ''}><button class="btn" id="figGo" type="button" ${L.figmaBusy ? 'disabled' : ''}>${L.figmaBusy ? '연결 중' : '불러오기'}</button></div>
           <p class="err" id="figErr" ${L.err.figma ? '' : 'hidden'}>${L.err.figma ? Icon('x') + esc(L.err.figma) : ''}</p>
-          <p class="hint" id="figHint">${repo ? '저장소 검사는 이 링크의 화면 프레임을 모두 찾습니다.' : 'Figma 앱의 dqa 플러그인에서 선택한 프레임을 가져옵니다.'}${repo ? '' : ` <button class="linkbtn" id="recentBtn" type="button" aria-expanded="${L.picker === 'recent'}">이미 가져온 시안 쓰기</button> <button class="linkbtn" id="artBtn" type="button" aria-expanded="${L.picker === 'artifact'}">Claude 아티팩트에서 가져오기</button>`}</p>
+          <p class="hint" id="figHint">${repo ? '저장소 검사는 이 링크의 화면 프레임을 모두 찾습니다.' : 'Figma 앱의 dqa 플러그인에서 선택한 프레임을 가져옵니다.'}${` <button class="linkbtn" id="recentBtn" type="button" aria-expanded="${L.picker === 'recent'}">이미 가져온 시안 쓰기</button> <button class="linkbtn" id="artBtn" type="button" aria-expanded="${L.picker === 'artifact'}">Claude 아티팩트에서 가져오기</button>`}</p>
         </div>${live}${picker}`
     }
     function recentPicker () {
@@ -110,8 +110,8 @@ const DqaStart = (() => {
       if (S.impl) {
         const i = S.impl
         const m = i.how === 'folder' ? `화면 후보 ${i.info.screens.length}개${i.info.kind && i.info.kind !== 'unknown' ? `, ${esc(i.info.kind)} 프로젝트` : ''}`
-          : i.how === 'repo' ? `${esc(i.repo.branch || '')}${i.repo.can_publish ? ', 초안 PR 가능' : ''}` : '등록된 화면 레시피로 잽니다, 코드는 고치지 않음'
-        b.innerHTML = `<span class="ct">구현 프로젝트</span><div class="got"><span class="ok">${Icon('check')}</span><b class="mono" title="${esc(i.how === 'folder' ? i.info.local : i.value)}">${esc(i.how === 'folder' ? tilde(i.info.local) : i.how === 'repo' ? i.repo.repo : i.value)}</b><span class="m">${m}</span><button class="linkbtn subtle" type="button" data-undo="impl">바꾸기</button></div>`
+          : i.how === 'repo' ? (i.repo.pull ? `PR #${esc(i.repo.pull.number)}, 바뀐 파일 ${esc(i.repo.pull.files.length)}개` : `${esc(i.repo.branch || '')}${i.repo.can_publish ? ', 초안 PR 가능' : ''}`) : '등록된 화면 레시피로 잽니다, 코드는 고치지 않음'
+        b.innerHTML = `<span class="ct">구현 프로젝트</span><div class="got"><span class="ok">${Icon('check')}</span><b class="mono" title="${esc(i.how === 'folder' ? i.info.local : i.value)}">${esc(i.how === 'folder' ? tilde(i.info.local) : i.how === 'repo' ? i.repo.repo + (i.repo.pull ? ' #' + i.repo.pull.number : '') : i.value)}</b><span class="m">${m}</span><button class="linkbtn subtle" type="button" data-undo="impl">바꾸기</button></div>`
         return
       }
       const [l, ph, hint] = HOW[S.how]
@@ -125,7 +125,7 @@ const DqaStart = (() => {
       const kind = autoKind(); const K = KINDS[kind]; const Z = sizesOf(kind)
       const on = onSizes(kind)
       $('#adv').hidden = !S.adv; $('#advBtn').setAttribute('aria-expanded', S.adv)
-      $('#advBtn').innerHTML = `${Icon('chevron')}고급 검사 설정<span class="adv-sum">${K.label}, ${on.length ? on.map(sz).join(', ') : '크기 없음'}${S.fix && canFix() ? '' : ', 고치지 않음'}</span>`
+      $('#advBtn').innerHTML = `${Icon('chevron')}고급 검사 설정<span class="adv-sum">${S.how === 'repo' ? '시안 크기로 잼, 다음 화면에서 정함' : `${K.label}, ${on.length ? on.map(sz).join(', ') : '크기 없음'}${S.fix && canFix() ? '' : ', 고치지 않음'}`}</span>`
       if (S.how === 'repo') { $('#adv').innerHTML = '<p class="hint">저장소 검사는 다음 화면에서 크기와 초안 PR 여부를 정합니다.</p>'; return }
       $('#adv').innerHTML = `<div class="adv-row"><span class="flabel" id="kl">검사할 화면</span>
           <span class="seg" role="group" aria-labelledby="kl" id="kind">${Object.entries(KINDS).map(([k, v]) => `<button type="button" data-k="${k}" aria-pressed="${k === kind}">${Icon(v.icon)}${v.label}</button>`).join('')}</span>
@@ -138,7 +138,7 @@ const DqaStart = (() => {
     function renderGo () {
       const ready = !!(S.figma && S.impl && (S.how === 'repo' || onSizes(autoKind()).length))
       const n = $('#next'); n.setAttribute('aria-disabled', !ready); n.href = ready ? (S.how === 'repo' ? '#/connect' : '#/new/screens') : '#'
-      $('#goHint').textContent = ready || (!S.figma && !S.impl) ? '' : !S.figma ? 'Figma 디자인을 불러오세요.' : !S.impl ? '구현 프로젝트를 연결하세요.' : '고급 검사 설정에서 크기를 하나 이상 고르세요.'
+      $('#goHint').textContent = ready || (!S.figma && !S.impl) ? '' : !S.figma ? 'Figma 디자인이나 저장한 시안을 고르세요.' : !S.impl ? '구현 프로젝트를 연결하세요.' : '고급 검사 설정에서 크기를 하나 이상 고르세요.'
     }
     function render () { if (my !== gen) return; renderFigma(); renderImpl(); renderAdv(); renderGo(); save() }
 
@@ -212,7 +212,7 @@ const DqaStart = (() => {
         err('impl', ''); S.impl = { how: 'url', value: u.href }; S.fix = false; S.rows = {}; return render()
       }
       if (S.how === 'folder' && !v.startsWith('/')) { err('impl', '폴더의 전체 경로는 /로 시작해야 합니다.'); return render() }
-      if (S.how === 'repo' && !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/?$/.test(v)) { err('impl', 'https://github.com/owner/repo 모양으로 입력하세요.'); return render() }
+      if (S.how === 'repo' && !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+(\/pull\/\d+(\/(files|commits|checks)?)?)?\/?$/.test(v)) { err('impl', 'https://github.com/owner/repo 또는 PR 링크 모양으로 입력하세요.'); return render() }
       L.implBusy = true; err('impl', ''); render()
       try {
         if (S.how === 'folder') {
@@ -257,7 +257,8 @@ const DqaStart = (() => {
       const h = t.closest('#how button'); if (h) {
         S.how = h.dataset.h; S.implValue = S.how === 'folder' ? (localStorage.getItem('dqa.local') || '') : ''; err('impl', '')
         if (S.how === 'url') S.fix = false; else S.fix = true
-        if (S.figma && (S.figma.source === 'link') !== (S.how === 'repo')) S.figma = null
+        // Figma 링크로 연결한 것은 흐름마다 받는 모양이 달라 다시 연결한다. 저장한 시안과 아티팩트는 어느 흐름에서나 쓴다
+        if (S.figma && ((S.figma.source === 'link' && S.how !== 'repo') || (S.figma.source === 'figma' && S.how === 'repo'))) S.figma = null
         stopFigma(); render(); return $('#impl') && $('#impl').focus()
       }
       if (t.closest('#advBtn')) { S.adv = !S.adv; return render() }
@@ -268,7 +269,8 @@ const DqaStart = (() => {
         if (nx.getAttribute('aria-disabled') === 'true') { e.preventDefault(); return ctx.toast($('#goHint').textContent || 'Figma 디자인과 구현 프로젝트를 모두 연결하세요.') }
         if (S.how === 'repo') {
           e.preventDefault()
-          try { sessionStorage.setItem('dqa.linked-review', JSON.stringify({ figma: S.figma.raw, github: S.impl.repo })) } catch (er) {}
+          const lr = S.figma.source === 'link' ? { figma: S.figma.raw } : { design: { label: S.figma.label, designs: S.figma.designs } }
+          try { sessionStorage.setItem('dqa.linked-review', JSON.stringify({ ...lr, github: S.impl.repo, publish: false })) } catch (er) {}
           location.hash = '#/connect'
         }
       }

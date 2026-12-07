@@ -38,7 +38,9 @@ function connect (body, cfg, { designRequired = true, variants = false } = {}) {
   const rows=[]; const recipes=[]; const design={}; const generated=[]; const seen=new Set()
   for (const input of body.screens) {
     const variant = variants && input?.variant
-    if (variant && !/^[A-Za-z0-9]+:\d+:\d+$/.test(variant)) throw new Error('Figma 프레임 ID를 확인해 주세요.')
+    // Figma 프레임은 파일키:노드, 저장한 시안(아티팩트 등)은 library:이름 해시
+    const savedDesign = variant && /^library:[a-f0-9]{16}$/.test(variant)
+    if (variant && !savedDesign && !/^[A-Za-z0-9]+:\d+:\d+$/.test(variant)) throw new Error('Figma 프레임 ID를 확인해 주세요.')
     const key = variant ? input.id + ':' + variant : input?.id
     if (typeof input?.id !== 'string' || seen.has(key)) throw new Error('화면 선택이 중복되었거나 올바르지 않습니다.')
     seen.add(key)
@@ -56,7 +58,9 @@ function connect (body, cfg, { designRequired = true, variants = false } = {}) {
       const { _file, _stubs, _fixtures, ...template } = original || {}
       const width = Math.max(240, Math.min(2000, Math.round(Number(input.viewport_width) || 375)))
       const frameSize = `${width}x${width < 768 ? 812 : 900}`
-      const sizes = variant ? [...new Set(['375x812', frameSize, '1024x900'])].join(',') : 'mobile5'
+      const height = Math.round(Number(input.viewport_height) || 0)
+      // 저장한 시안은 그 시안 크기 하나로 잰다(아티팩트 화면은 한 크기로만 그려져 있다)
+      const sizes = savedDesign && height >= 240 && height <= 4000 ? `${width}x${height}` : variant ? [...new Set(['375x812', frameSize, '1024x900'])].join(',') : 'mobile5'
       const settings = original ? {
         ...template, stubs: _stubs, ...(template.fixtures && { fixtures: path.resolve(path.dirname(_file), template.fixtures) })
       } : { start:{path:p},steps:[],ready:{stable_ms:400},scan:{root:'body',scroll:'auto',ignore:[]} }

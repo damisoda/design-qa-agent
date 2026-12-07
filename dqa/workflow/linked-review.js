@@ -29,15 +29,44 @@ async function command (program, args, options = {}) {
   }
 }
 
+// 저장소 링크 또는 PR 링크(https://github.com/owner/repo/pull/12). PR이면 그 PR에서 바뀐 화면만 검사한다
 function githubLink (input) {
   let url
   try { url = new URL(input) } catch { throw Error('GitHub 저장소 HTTPS 링크를 넣어 주세요.') }
-  const parts = url.pathname.match(/^\/([A-Za-z0-9-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/)
+  const parts = url.pathname.match(/^\/([A-Za-z0-9-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?(?:\/pull\/(\d{1,7})(?:\/(?:files|commits|checks)?)?)?\/?$/)
   if (url.protocol !== 'https:' || url.hostname !== 'github.com' || url.port ||
       url.username || url.password || !parts || ['.', '..'].includes(parts[2])) {
-    throw Error('github.com의 저장소 링크를 넣어 주세요. 예: https://github.com/owner/repo')
+    throw Error('github.com의 저장소 또는 PR 링크를 넣어 주세요. 예: https://github.com/owner/repo/pull/12')
   }
-  return { repo: `${parts[1]}/${parts[2]}`, url: `https://github.com/${parts[1]}/${parts[2]}` }
+  const repo = { repo: `${parts[1]}/${parts[2]}`, url: `https://github.com/${parts[1]}/${parts[2]}` }
+  return parts[3] ? { ...repo, pr: Number(parts[3]) } : repo
+}
+
+async function pullRequest (repository) {
+  const { repo, pr } = repository
+  let data
+  try {
+    data = JSON.parse(await command('gh', ['pr', 'view', String(pr), '--repo', repo, '--json',
+      'number,title,state,headRefName,headRefOid,baseRefName,mergeCommit,files,url'], { timeout: 30000 }))
+    data.files = (data.files || []).map(f => f.path)
+  } catch {
+    const get = async (p) => {
+      const reply = await fetch('https://api.github.com/repos/' + repo + p, {
+        headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'dqa' }, redirect: 'error', signal: AbortSignal.timeout(15000)
+      })
+      if (!reply.ok) throw Error('GitHub PR에 접근하지 못했습니다. 링크와 gh auth login 상태를 확인해 주세요.')
+      return reply.json()
+    }
+    const p = await get('/pulls/' + pr)
+    const files = await get('/pulls/' + pr + '/files?per_page=100')
+    data = { number: p.number, title: p.title, state: p.merged_at ? 'MERGED' : String(p.state).toUpperCase(), headRefName: p.head.ref,
+      headRefOid: p.head.sha, baseRefName: p.base.ref, mergeCommit: p.merge_commit_sha && p.merged_at ? { oid: p.merge_commit_sha } : null,
+      files: files.map(f => f.filename), url: p.html_url }
+  }
+  // 병합된 PR은 병합 커밋, 열린 PR은 PR의 마지막 커밋을 검사한다
+  const sha = data.state === 'MERGED' && data.mergeCommit?.oid ? data.mergeCommit.oid : data.headRefOid
+  if (!/^[a-f0-9]{40}$/.test(sha || '')) throw Error('PR의 커밋을 확인하지 못했습니다.')
+  return { number: data.number, title: data.title, state: data.state, head: data.headRefName, base: data.baseRefName, sha, files: data.files, url: data.url }
 }
 
 async function githubStatus (input) {
@@ -57,7 +86,27 @@ async function githubStatus (input) {
   if (data.nameWithOwner?.toLowerCase() !== repository.repo.toLowerCase() || !data.defaultBranchRef?.name) {
     throw Error('GitHub에서 기본 브랜치를 확인하지 못했습니다. 저장소 링크를 다시 확인해 주세요.')
   }
-  return { ...repository, branch: data.defaultBranchRef.name, can_publish: ['ADMIN', 'MAINTAIN', 'WRITE'].includes(data.viewerPermission) }
+  const status = { ...repository, branch: data.defaultBranchRef.name, can_publish: ['ADMIN', 'MAINTAIN', 'WRITE'].includes(data.viewerPermission) }
+  if (repository.pr) {
+    status.pull = await pullRequest(repository)
+    // PR 검사는 바뀐 화면을 보는 일이라 PR 브랜치 위에 새 PR을 올리지 않는다
+    status.can_publish = false
+  }
+  return status
+}
+
+// 저장해 둔 시안(Claude 아티팩트 등) 목록을 Figma 프레임과 같은 모양으로 바꾼다
+function libraryInventory (names) {
+  if (!Array.isArray(names) || !names.length || names.length > MAX_FRAMES * 3 || names.some(n => typeof n !== 'string')) throw Error('비교할 시안을 골라 주세요.')
+  const library = require('../design/library')
+  const rows = new Map(library.list().map(row => [row.name, row]))
+  const frames = names.map(name => {
+    const row = rows.get(name)
+    if (!row || !row.png) throw Error(`저장한 시안을 찾지 못했습니다: ${name}`)
+    const [width, height] = String(row.base || '').split('x').map(Number)
+    return { key: 'library', id: name, name: row.frame || name, width: width || null, height: height || null, page: row.file || null, file: row.file || null, source: 'library', group: row.group || null }
+  })
+  return { url: null, files: [...new Set(frames.map(f => f.group || 'library'))].map(name => ({ key: 'library', name })), frames, source: 'library' }
 }
 
 const direction = (value) => String(value ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
@@ -75,16 +124,19 @@ function matchScreens (frames, screens, overrides = {}) {
     const id = frameKey(frame)
     const exact = Object.hasOwn(overrides, id) ? overrides[id] : null
     const normalized = frameTitle(frame.name)
+    // 「01.1 기존 계정 로그인」처럼 번호로 시작하는 프레임은 같은 번호를 단 화면과 먼저 짝짓는다
+    const number = (String(frame.name).trim().match(/^(\d+(?:\.\d+)*)(?=\s|$)/) || [])[1]
     if (exact !== null && (typeof exact !== 'string' || !routePath(exact) || dynamic(routePath(exact)))) {
       throw Error(`실제로 열 수 있는 화면 주소를 넣어 주세요. ${frame.name}`)
     }
     const pathHint = exact !== null ? routePath(exact) : normalized.startsWith('/') ? routePath(normalized) : null
     const name = direction(normalized)
+    const numbered = !pathHint && number ? candidates.filter(row => (row.labels || []).some(label => String(label).split(/[,\s]+/).includes(number))) : []
     const matches = pathHint
       ? candidates.filter(row => row.path === pathHint)
-      : candidates.filter(row => {
+      : numbered.length ? numbered : candidates.filter(row => {
         const leaf = new URL(row.path.replace('/#/', '/'), 'http://localhost').pathname.split('/').filter(Boolean).at(-1)
-        const aliases = [row.title, row.path, leaf]
+        const aliases = [row.title, row.path, leaf, ...(row.labels || []), row.screen_name]
         if (row.path === '/') aliases.push('홈', '메인', 'home', 'index')
         return name && aliases.some(alias => direction(alias) === name)
       })
@@ -149,7 +201,9 @@ function checkoutPath (id) {
 function start (input) {
   const repo = githubLink(input.github_url)
   if (isolation.hosted()) require('../server/hosted').assertRepository(repo.repo)
-  const design = figma.designLink(input.figma_url)
+  const library = Array.isArray(input.designs)
+  const design = library ? null : figma.designLink(input.figma_url)
+  if (library) libraryInventory(input.designs)
   const mode = input.mode ?? 'model'
   if (!modes.includes(mode)) throw Error('검사 방식이 올바르지 않습니다.')
   if (input.publish === true && mode === 'inspect') throw Error('검사만 실행할 때는 PR을 올릴 수 없습니다.')
@@ -157,7 +211,8 @@ function start (input) {
   const dir = runDir(id)
   const file = path.join(dir, 'linked-review.json')
   writeJSON(file, {
-    run_id: id, state: 'queued', mode, github_url: repo.url, figma_url: design.url,
+    run_id: id, state: 'queued', mode, github_url: repo.pr ? `${repo.url}/pull/${repo.pr}` : repo.url,
+    ...(library ? { designs: input.designs, design_label: String(input.design_label || '저장한 시안').slice(0, 80) } : { figma_url: design.url }),
     ...(isolation.hosted() && { hosted: true }),
     started_at: new Date().toISOString(),
     app_dir: input.app_dir || '', mappings: input.mappings || {}, publish: input.publish === true
@@ -205,8 +260,9 @@ function registerScreens (folder, pairs, images, dir, cfg) {
       id: screen.id,
       path: screen.path,
       manual: screen.manual,
-      variant: frameKey(frame),
-      viewport_width: frame.width
+      variant: frame.source === 'library' ? 'library:' + hash(frame.id) : frameKey(frame),
+      viewport_width: frame.width,
+      viewport_height: frame.height
     }))
   }, cfg, { designRequired: false, variants: true })
   const file = path.join(dir, 'linked-profile.json')
@@ -217,7 +273,8 @@ function registerScreens (folder, pairs, images, dir, cfg) {
   writeJSON(file, {
     local: folder, recipes: registered.recipes, designs: names,
     verification_scripts: verificationScripts,
-    frame_ids: Object.fromEntries(registered.recipes.map((id, index) => [id, pairs[index].frame.id])),
+    // 저장한 시안은 프레임 번호가 없어 이름(designs)으로만 고정한다
+    frame_ids: Object.fromEntries(registered.recipes.flatMap((id, index) => pairs[index].frame.source === 'library' ? [] : [[id, pairs[index].frame.id]])),
     ollama: { url: 'http://127.0.0.1:11434', model: process.env.DQA_MCP_MODEL || 'qwen3.5:4b', num_ctx: 16384 }
   })
   return file
@@ -234,27 +291,51 @@ async function run (id, services = {}) {
     save('preparing')
     const [repository, inventory] = await Promise.all([
       (services.githubStatus || githubStatus)(job.github_url),
-      (services.inventory || figma.inventory)(job.figma_url)
+      job.designs ? libraryInventory(job.designs) : (services.inventory || figma.inventory)(job.figma_url)
     ])
-    if (inventory.frames.length > MAX_FRAMES) throw Error(`한 번에 ${MAX_FRAMES}개까지 검사합니다. Figma 디자인 파일 또는 화면 범위를 줄여 주세요.`)
+    if (!repository.pull && inventory.frames.length > MAX_FRAMES) throw Error(`한 번에 ${MAX_FRAMES}개까지 검사합니다. Figma 디자인 파일 또는 화면 범위를 줄여 주세요.`)
     if (job.publish && !repository.can_publish) throw Error('현재 GitHub 계정에 이 저장소의 브랜치를 올릴 권한이 없습니다.')
     const clone = checkoutPath(id)
     fs.mkdirSync(path.dirname(clone), { recursive: true })
     const sha = await (services.clone || cloneRepository)(repository, clone)
+    if (repository.pull && sha !== repository.pull.sha) throw Error('PR 커밋을 가져오지 못했습니다.')
     if (isolation.hosted()) {
       require('../server/hosted').assertRepository(repository.repo)
       isolation.checkTree(clone, undefined, true)
     }
     const app = appFolder(fs.realpathSync(clone), job.app_dir)
     const info = require('../server/local-selection').inspect(app, cfg)
-    const { pairs, missing } = matchScreens(inventory.frames, info.screens, job.mappings)
+    // 검사용 빌드에만 쓰는 예시 모드 값. dqa가 만든 작업 사본에만 적고 저장소에는 올리지 않는다
+    const demo = info.demo_env || {}
+    if (Object.keys(demo).length) {
+      const conf = path.join(app, '.dqa.json')
+      const current = readJSON(conf, {})
+      writeJSON(conf, { ...current, env: { ...demo, ...(current.env || {}) } })
+    }
+    // PR 링크면 PR에서 바뀐 화면 파일만 검사한다
+    const appRel = path.relative(fs.realpathSync(clone), app).split(path.sep).join('/')
+    const changed = repository.pull ? new Set(repository.pull.files) : null
+    const inScope = row => !changed || (row.source && changed.has(appRel ? `${appRel}/${row.source}` : row.source))
+    const screens = info.screens.filter(inScope)
+    const matched = matchScreens(inventory.frames, screens, job.mappings)
+    const pairs = matched.pairs
+    // PR 범위 밖 프레임은 빠진 것이 아니라 이번 검사 대상이 아니다
+    const missing = changed ? matched.missing.filter(row => row.reason !== 'unmatched') : matched.missing
+    const skipped = changed ? matched.missing.filter(row => row.reason === 'unmatched').map(row => row.frame.name) : []
+    const paired = new Set(pairs.map(row => row.screen.path))
+    const without = changed ? screens.filter(row => !paired.has(row.path)).map(row => ({ path: row.path, title: row.title, source: row.source })) : []
+    if (pairs.length > MAX_FRAMES) throw Error(`한 번에 ${MAX_FRAMES}개까지 검사합니다. 시안 범위를 줄여 주세요.`)
     save(pairs.length ? 'comparing' : 'needs_mapping', {
       repository, sha, figma_files: inventory.files, figma_source: inventory.source,
-      routes: info.screens.filter(row => !row.dynamic).map(row => row.path),
-      linked: pairs.map(({ frame, screen }) => ({ frame, path: screen.path })), missing
+      routes: screens.filter(row => !row.dynamic).map(row => row.path),
+      linked: pairs.map(({ frame, screen }) => ({ frame, path: screen.path, source: screen.source })), missing,
+      ...(changed && { pull: repository.pull, skipped_frames: skipped, screens_without_design: without }),
+      ...(Object.keys(demo).length && { build_env: demo })
     })
     if (!pairs.length) return job
-    const images = await (services.snapshotFrames || figma.snapshotFrames)(pairs.map(row => row.frame), path.join(dir, 'designs'))
+    const images = job.designs
+      ? new Map(pairs.map(({ frame }) => [frameKey(frame), 'library:' + frame.id]))
+      : await (services.snapshotFrames || figma.snapshotFrames)(pairs.map(row => row.frame), path.join(dir, 'designs'))
     const target = require('../targets/local').detectProject(app)
     if (!isolation.hosted() && target.kind !== 'static' && !fs.existsSync(path.join(app, 'node_modules'))) {
       if (target.lock !== 'package-lock.json') throw Error('자동 설치에는 프런트 폴더의 npm package-lock.json이 필요합니다.')
@@ -284,6 +365,14 @@ async function cloneRepository (repository, dest) {
   const git = (args, cwd) => command('git', [...authentication, ...args], {
     cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   })
+  if (repository.pull) {
+    // PR 커밋 하나만 받는다(병합된 PR은 병합 커밋)
+    fs.mkdirSync(dest, { recursive: true })
+    await git(['init', '-q'], dest)
+    await git(['fetch', '--depth', '1', '--', repository.url + '.git', repository.pull.sha], dest)
+    await git(['checkout', '-q', '--detach', 'FETCH_HEAD'], dest)
+    return git(['rev-parse', 'HEAD'], dest)
+  }
   await git(['clone', '--depth', '1', '--single-branch', '--branch', repository.branch, '--', repository.url + '.git', dest])
   return git(['rev-parse', 'HEAD'], dest)
 }
@@ -376,4 +465,4 @@ if (require.main === module) main().then(data => console.log(JSON.stringify(data
   process.exitCode = 1
 })
 
-module.exports = { start, status, run, githubLink, githubStatus, matchScreens, checkoutPath, publishDraft }
+module.exports = { start, status, run, githubLink, githubStatus, matchScreens, checkoutPath, publishDraft, libraryInventory }

@@ -77,3 +77,11 @@
 .rs .foot .err { justify-content: center; }
 .rs .pairs > li.hint { display: block; padding: 18px 20px; margin: 0; }
 .rs .fitem.opt { display: block; gap: 0; padding: 16px 18px; }
+/* 저장소 검사: PR 범위, 뺀 시안, 예시 모드 안내 */
+.rs .lr-notes:empty { display: none; }
+.rs .lr-notes { padding: 12px 20px 0; display: grid; gap: 4px; }
+.rs .lr-notes .hint { margin: 0; }
+.rs .szbox .chk + .chk { margin-top: 6px; }
+/* 저장소 이름은 다 보이게 두고, 긴 PR 제목 쪽을 줄인다 */
+.rs .lr-connect .got b { flex: none; max-width: 60%; }
+.rs .lr-connect .got .m { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
