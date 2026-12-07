@@ -16,8 +16,7 @@ function matchingApp (local) {
   return null
 }
 function liveUrl (body, id) {
-  const app = body.kind === 'local' && body.autofix ? matchingApp(body.local) : null
-  return app ? `/demo?app=${encodeURIComponent(app)}&compact=1&run=${encodeURIComponent(id)}` : `/#/runs/${encodeURIComponent(id)}`
+  return `/#/runs/${encodeURIComponent(id)}/inspect`
 }
 const LOCAL = config('atelier').local
 function info (app) { const c=config(app); return { ...readJSON(path.join(c.base, 'app-manifest.json')), ...readJSON(c.state, {}), app:c.app } }
