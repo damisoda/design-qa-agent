@@ -4,8 +4,8 @@
 // 일반 위치는 이웃과의 상대 관계로 본다. 같은 크기에서 이름이 확인된 버튼은 시안의 화면 좌표도 비교한다.
 const { sha1 } = require('../core/util')
 
-const RULE_NAME = { T1: '문구 다름', M1: '시안 글자 없음', M2: '시안 그림 없음', D2: '색 다름', D3: '글자 스타일 다름', D5: '모서리·테두리 다름', L1: '정렬 어긋남', L2: '간격 다름', F1: '크기 방식 다름', G1: '글자 기호 아이콘' }
-const SEVERITY = { T1: '높음', M1: '높음', M2: '중간', D2: '중간', D3: '중간', D5: '낮음', L1: '중간', L2: '중간', F1: '중간', G1: '중간' }
+const RULE_NAME = { S1: '화면 상태 다름', T1: '문구 다름', M1: '시안 글자 없음', M2: '시안 그림 없음', D2: '색 다름', D3: '글자 스타일 다름', D5: '모서리·테두리 다름', L1: '정렬 어긋남', L2: '간격 다름', F1: '크기 방식 다름', G1: '글자 기호 아이콘' }
+const SEVERITY = { S1: '높음', T1: '높음', M1: '높음', M2: '중간', D2: '중간', D3: '중간', D5: '낮음', L1: '중간', L2: '중간', F1: '중간', G1: '중간' }
 // RAG 카드(dify/)와 따로 두는 새 시안 규칙. Dify 경로는 쓰지 않으므로 카드 범위 시험에 넣지 않는다
 const EXTRA_RULES = { X1: { name: '시안에 없는 요소', severity: '중간' } }
 const TOL = { color: 10, fontSize: 1, weight: 100, lineHeight: 2, letter: 0.5, radius: 2, gap: 3, align: 3, size: 4, grow: 10, pin: 8, fuzzy: 0.6 }
@@ -20,9 +20,12 @@ const WEIGHT_WORDS = [['extralight', 200], ['ultralight', 200], ['semibold', 600
 const famFlat = (f) => String(f || '').toLowerCase().replace(/["'\s_-]|variable|std/g, '')
 const nameWeight = (f) => { const s = famFlat(String(f || '').split(',')[0]); const w = WEIGHT_WORDS.find(([k]) => s.endsWith(k) && s.length > k.length); return w ? w[1] : null }
 const famBase = (f) => { const s = famFlat(f); const w = WEIGHT_WORDS.find(([k]) => s.endsWith(k) && s.length > k.length); return w ? s.slice(0, -w[0].length) : s }
+// 애플 기기의 시스템 글꼴 묶음: -apple-system·system-ui는 한글을 Apple SD Gothic Neo로 그린다. 시안이 SD Gothic Neo(SDNeo 등)면 같은 글꼴로 본다
+const APPLE_KO = /^(sdneo|applesdgothicneo|sdgothicneo|appleSDGothicNeo|applesystem|systemui|blinkmacsystemfont)$/i
 const sameFamily = (a, b) => {
   const A = famBase(a); const B = famBase(b); if (!A || !B) return false
   if (A.startsWith(B) || B.startsWith(A)) return true
+  if (APPLE_KO.test(A) && APPLE_KO.test(B)) return true
   // 글자·숫자 덩어리 순서만 다른 표기(42dot ↔ Dot42): 짧은 쪽 덩어리가 모두 긴 쪽에 들어 있으면 같은 글꼴
   const [s, l] = A.length <= B.length ? [A, B] : [B, A]; const toks = s.match(/[a-z]+|\d+/g) || []
   return toks.length >= 2 && s.length >= 4 && toks.every((t) => l.includes(t))
@@ -70,7 +73,8 @@ function pickBox (dn, t) {
 function * compareSteps (spec, dom, alt, opt = {}, tall = null) {
   const nodes = flatten(spec)
   const issues = []; const unmeasured = []; const buttonPositions = []
-  const add = (rule, metric, value, threshold, text, unit, extra) => issues.push({ rule, metric, value: R(value * 10) / 10, threshold, text, dom: unit.t ? pick(unit.t, unit.b) : null, design: { id: unit.n.id, name: unit.n.name, type: unit.n.type, box: { x: unit.n.x, y: unit.n.y, w: unit.n.w, h: unit.n.h }, text: unit.n.text ? unit.n.text.content : null }, ...(extra || {}) })
+  // 구현에서 누를 수 없는 상태(입력 전 비활성 버튼)의 색은 시안의 누를 수 있는 상태와 비교하지 않는다(상태 차이)
+  const add = (rule, metric, value, threshold, text, unit, extra) => (rule === 'D2' && unit.t && unit.t.off) ? null : issues.push({ rule, metric, value: R(value * 10) / 10, threshold, text, dom: unit.t ? pick(unit.t, unit.b) : null, design: { id: unit.n.id, name: unit.n.name, type: unit.n.type, box: { x: unit.n.x, y: unit.n.y, w: unit.n.w, h: unit.n.h }, text: unit.n.text ? unit.n.text.content : null }, ...(extra || {}) })
   const pick = (t, b) => ({ i: t.i, tag: t.tag, cls: t.cls, pcls: t.pcls, label: t.label, path: t.path, representation: t.representation || null, components: t.components || [], box: b || t.box })
   const tokenOf = (hex) => { if (!hex) return null; const k = Object.keys(spec.tokens || {}).find((k) => String(spec.tokens[k]).toUpperCase() === String(hex).toUpperCase()); return k || null }
   const named = (hex, tok) => `${hex}${tok ? `(${tok})` : tokenOf(hex) ? `(${tokenOf(hex)})` : ''}`
@@ -105,6 +109,26 @@ function * compareSteps (spec, dom, alt, opt = {}, tall = null) {
   const offX = median(units.filter(u => !u.runtime).map((u) => center(u.t.mixed ? u.t.box : u.b)[0] - center(dbox(u.n))[0]))
   const offY = median(units.filter(u => !u.runtime).map((u) => center(u.b)[1] - center(dbox(u.n))[1]))
   const ox = Math.abs(offX) >= 2 ? offX : 0; const oy = Math.abs(offY) >= 2 ? offY : 0
+  const runtimeValues = []
+  const frameW0 = spec.frame?.width || 0; const frameH0 = spec.frame?.height || 0
+  const dynamicAt = (n, want) => {
+    if (want.length > 12 || /[.?!。]$/.test(want)) return null
+    const fs = n.text && n.text.fontSize
+    for (const t of dom.texts) {
+      if (used.has(t.i)) continue
+      const got = norm(t.mixed ? t.own : t.full); if (!got || got.length > 16) continue
+      const data = /\d/.test(want) || /\d/.test(got) || (want.length <= 6 && got.length <= 10)
+      if (!data) continue
+      // 버튼 글자는 고정 문구다. 다른 값이면 데이터가 아니라 문구 다름으로 남긴다
+      if ((t.anc || []).some(i => (dom.boxes || []).some(b => b.i === i && b.button))) continue
+      if (fs && t.style && t.style.fontSize && Math.abs(t.style.fontSize - fs) > 3) continue
+      const b = shift(t.line || t.box, ox, oy); const d = dbox(n)
+      const sameRow = Math.abs((b.top + b.bottom) / 2 - (d.top + d.bottom) / 2) <= Math.max(8, (d.bottom - d.top) / 2)
+      const near = Math.abs(b.left - d.left) <= 24 || Math.abs((b.left + b.right) / 2 - (d.left + d.right) / 2) <= 24
+      if (sameRow && near) return t
+    }
+    return null
+  }
   // 내용이 조금 다른 글자(문구 다름)와 짝이 없는 글자(빠짐)
   for (const n of dTexts.filter((n) => !doneN.has(n.idx))) {
     const want = norm(n.text.content); let best = null
@@ -121,6 +145,9 @@ function * compareSteps (spec, dom, alt, opt = {}, tall = null) {
     // 포함 관계는 인정하지 않는다(라벨 4개를 안내 글자 하나에 몰아 쓴 것은 시안과 다른 구조다)
     const ph = !bound && !best && (dom.boxes || []).find((b) => b.ph && 1 - lev(b.ph, want) / Math.max(b.ph.length, want.length) >= 0.8 && Math.hypot(center(shift(b.box, ox, oy))[0] - center(dbox(n))[0], center(shift(b.box, ox, oy))[1] - center(dbox(n))[1]) <= 160)
     if (ph) { doneN.add(n.idx); continue }
+    // 같은 자리, 같은 크기의 짧은 글자가 다른 값이면 서버·사용자 데이터로 바뀌는 값(시안의 예시 이름·코드·개수)으로 본다
+    const live = !bound && !best && dynamicAt(n, want)
+    if (live) { used.add(live.i); doneN.add(n.idx); runtimeValues.push({ design: want, impl: norm(live.full) }); continue }
     if (best) { used.add(best.t.i); doneN.add(n.idx); units.push({ n, t: best.t, b: best.b, exact: false, s: best.s }) } else {
       issues.push({ rule: 'M1', metric: 'missing', value: 1, threshold: 1, text: bound ? `런타임 요소 "${n.name}"의 표시 글자를 확인할 수 없다` : `시안의 글자 "${want.slice(0, 40)}"가 구현에 없다`, dom: null, design: { id: n.id, name: n.name, type: n.type, box: { x: n.x, y: n.y, w: n.w, h: n.h }, text: want } })
     }
@@ -294,7 +321,7 @@ function * compareSteps (spec, dom, alt, opt = {}, tall = null) {
     const frameH = designHeight || spec.frame?.height; const frameW = designWidth || spec.frame?.width
     const extras = []
     for (const b of dom.boxes || []) {
-      if (!b.button) continue
+      if (!b.button || b.covered) continue // 시트·모달 뒤에 가린 버튼은 지금 화면의 요소가 아니다
       const label = norm(b.buttonText || b.label)
       if (!label || label.length > 40 || !/[\p{L}\p{N}]{2,}/u.test(label)) continue
       if (dom.texts.some(t => used.has(t.i) && (t.i === b.i || (t.anc || []).includes(b.i)))) continue
@@ -437,7 +464,16 @@ function * compareSteps (spec, dom, alt, opt = {}, tall = null) {
   // 폭·제약·정렬까지 끝난 뒤 모든 실제 짝과 최종 근거를 공개한다.
   let ordinal = 0
   for (const u of units) yield record('design-final', ++ordinal, units.length, u, 'checked')
-  return { issues, unmeasured, button_positions: buttonPositions, matched: units.filter((u) => u.n.text && !u.boxOnly).length, matched_boxes: units.filter((u) => u.boxOnly).length, design_texts: dTexts.length, offset: { x: R(ox), y: R(oy) } }
+  // 시안 글자의 절반 넘게 없으면 화면이 시안과 다른 상태(로그인 전, 데이터 없음, 권한 요청 등)로 열린 것이다.
+  // 요소마다 빠짐·간격을 늘어놓지 않고 한 건으로 알린다(준비 단계나 예시 데이터가 필요하다)
+  const missingN = issues.filter(i => i.rule === 'M1').length
+  if (dTexts.length >= 6 && missingN >= 5 && missingN >= dTexts.length * 0.5) {
+    const kept = issues.filter(i => i.rule === 'G1')
+    const missingTexts = [...new Set(issues.filter(i => i.rule === 'M1').map(i => i.design?.text).filter(Boolean))].slice(0, 12)
+    issues.length = 0
+    issues.push({ rule: 'S1', metric: 'state_mismatch', value: missingN, threshold: Math.ceil(dTexts.length * 0.5), text: `구현 화면이 시안과 다른 상태로 열렸다: 시안 글자 ${dTexts.length}개 중 ${missingN}개가 없다(로그인·데이터·권한 상태를 시안과 맞춘 뒤 다시 잰다)`, dom: null, design: { id: 'frame', name: spec.frame?.name || '화면', type: 'FRAME', box: { x: 0, y: 0, w: frameW0, h: frameH0 }, text: null }, design_value: '시안 상태', impl_value: `글자 ${dTexts.length - missingN}/${dTexts.length}개 일치`, prop: '화면 상태', missing_texts: missingTexts }, ...kept)
+  }
+  return { issues, runtime_values: runtimeValues, unmeasured, button_positions: buttonPositions, matched: units.filter((u) => u.n.text && !u.boxOnly).length, matched_boxes: units.filter((u) => u.boxOnly).length, design_texts: dTexts.length, offset: { x: R(ox), y: R(oy) } }
 }
 const inside = (a, b) => a.left >= b.left - 1 && a.top >= b.top - 1 && a.right <= b.right + 1 && a.bottom <= b.bottom + 1
 
@@ -473,9 +509,10 @@ function designDefects (issues, { screen, side, ref, w, h, shot, marked }) {
       max_px: Math.max(...items.map((x) => x.value)), only_at: null,
       evidence: items.map((x, k) => ({ id: `M${k + 1}`, metric: x.metric, value: x.value, threshold: x.threshold, text: x.text })),
       design: { node: it.design, values: items.map((x) => ({ prop: x.prop || null, design: x.design_value, impl: x.impl_value, at: x.at || 'base', ...(x.token ? { token: x.token } : {}), ...(x.opacity !== undefined ? { opacity: x.opacity } : {}), ...(x.font_kind ? { font_kind: x.font_kind } : {}) })) },
-      diag: [], shots: { crop: null }
+      diag: [], shots: { crop: null },
+      ...(it.state ? { state: it.state } : {})
     }
   })
 }
 
-module.exports = { compareDesign, compareDesignLive, designDefects, flatten, RULE_NAME, SEVERITY, EXTRA_RULES, TOL }
+module.exports = { sameFamily, compareDesign, compareDesignLive, designDefects, flatten, RULE_NAME, SEVERITY, EXTRA_RULES, TOL }

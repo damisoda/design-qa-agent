@@ -51,6 +51,7 @@ const DqaLinkedReview = (() => {
           <aside class="panel sum" aria-labelledby="lr-st"><header><h2 id="lr-st">검사 설정</h2></header>
             <div class="lr-status" id="lr-status" role="status" aria-live="polite"></div>
             <dl id="lr-facts"></dl>
+            <details class="lr-dir lr-pickbox" id="lr-pickbox" hidden open><summary>검사할 화면 <b id="lr-pickn"></b></summary><div class="lr-pickall"><button class="linkbtn subtle" type="button" data-pickall="1">모두</button><button class="linkbtn subtle" type="button" data-pickall="0">모두 해제</button></div><div class="lr-pick" id="lr-pick"></div></details>
             <div class="szbox"><label class="chk"><input type="checkbox" id="lr-inspect">검사만 하기(코드는 고치지 않음)</label><label class="chk"><input type="checkbox" id="lr-publish">검증을 통과하면 초안 PR 올리기</label>
               <details class="lr-dir"><summary>저장소에 프런트 폴더가 여러 개라면</summary><label class="flabel" for="lr-app-dir">프런트 폴더 경로</label><input class="input" id="lr-app-dir" placeholder="예: apps/web"></details></div>
             <div class="foot"><button class="btn primary lg" type="button" id="lr-start">${Icon('play')}검사 시작</button><p class="hint" id="lr-hint" aria-live="polite"></p><p class="err" id="lr-error" role="alert" hidden></p>
@@ -63,11 +64,22 @@ const DqaLinkedReview = (() => {
     const publish = byId('lr-publish')
     const inspectOnly = byId('lr-inspect')
     const design = () => saved.figma || saved.design
+    // 검사할 시안 화면 고르기(아티팩트·저장한 시안). 고른 화면만 연결하고 재므로 화면 수만큼 검사가 짧아진다
+    const picked = () => saved.design ? (Array.isArray(saved.design.pick) ? saved.design.designs.filter(d => saved.design.pick.includes(d)) : saved.design.designs) : []
+    const screenName = d => String(d).replace(/^artifact-/, '').replace(/^[\d.]+-/, '').replace(/-/g, ' ')
+    const renderPick = () => {
+      const box = byId('lr-pickbox'); box.hidden = !saved.design
+      if (!saved.design) return
+      const on = new Set(picked())
+      byId('lr-pickn').textContent = `${on.size}/${saved.design.designs.length}개`
+      byId('lr-pick').innerHTML = saved.design.designs.map(d => `<label class="chk"><input type="checkbox" data-pick="${esc(d)}" ${on.has(d) ? 'checked' : ''} ${active ? 'disabled' : ''}>${esc(screenName(d))}</label>`).join('')
+    }
     let active = false
     let missingNow = []
     const setErr = (id, msg) => { const e = byId(id); e.hidden = !msg; e.innerHTML = msg ? Icon('x') + esc(msg) : '' }
     const sync = () => {
-      const ready = !active && design() && saved.github
+      const ready = !active && design() && saved.github && (!saved.design || picked().length > 0)
+      renderPick()
       launch.disabled = !ready
       launch.innerHTML = Icon('play') + (active ? '검사 중' : missingNow.length ? '주소를 넣고 다시 검사' : '검사 시작')
       inspectOnly.disabled = active
@@ -75,7 +87,7 @@ const DqaLinkedReview = (() => {
       if (publish.disabled && !active) publish.checked = false
       byId('lr-hint').textContent = active ? '검사가 끝나면 결과 보고서로 이어집니다.' : !design() ? '처음 화면에서 시안을 고르거나 Figma 링크를 연결하세요.' : !saved.github ? 'GitHub 저장소나 PR을 연결하세요.' : saved.github.pull ? `PR #${saved.github.pull.number}에서 바뀐 화면만 검사합니다. 저장소는 바뀌지 않습니다.` : saved.github.can_publish ? '내 브랜치는 바뀌지 않습니다. 작업 사본에서 검사합니다.' : '이 저장소에 쓰기 권한이 없어 초안 PR은 올리지 않습니다.'
       const pull = saved.github?.pull
-      byId('lr-facts').innerHTML = `<dt>시안</dt><dd>${saved.figma ? `Figma 화면 ${esc(saved.figma.frames)}개` : saved.design ? `${esc(saved.design.label)} ${esc(saved.design.designs.length)}개` : '연결 전'}</dd><dt>저장소</dt><dd>${saved.github ? esc(saved.github.repo) : '연결 전'}</dd>${pull ? `<dt>검사 범위</dt><dd>PR #${esc(pull.number)}에서 바뀐 파일 ${esc(pull.files.length)}개</dd><dt>커밋</dt><dd class="mono">${esc(pull.sha.slice(0, 8))}${pull.state === 'MERGED' ? ', 병합됨' : ''}</dd>` : saved.github ? `<dt>브랜치</dt><dd class="mono">${esc(saved.github.branch || '')}</dd>` : ''}<dt>고치기</dt><dd>${inspectOnly.checked ? '하지 않음, 검사만' : '작업 사본에서 고치고 다시 잼'}</dd><dt>내 코드</dt><dd>${publish.checked ? '초안 PR로만 올림' : '바뀌지 않음'}</dd>`
+      byId('lr-facts').innerHTML = `<dt>시안</dt><dd>${saved.figma ? `Figma 화면 ${esc(saved.figma.frames)}개` : saved.design ? `${esc(saved.design.label)} ${esc(picked().length)}/${esc(saved.design.designs.length)}개` : '연결 전'}</dd><dt>저장소</dt><dd>${saved.github ? esc(saved.github.repo) : '연결 전'}</dd>${pull ? `<dt>검사 범위</dt><dd>PR #${esc(pull.number)}에서 바뀐 파일 ${esc(pull.files.length)}개</dd><dt>커밋</dt><dd class="mono">${esc(pull.sha.slice(0, 8))}${pull.state === 'MERGED' ? ', 병합됨' : ''}</dd>` : saved.github ? `<dt>브랜치</dt><dd class="mono">${esc(saved.github.branch || '')}</dd>` : ''}<dt>고치기</dt><dd>${inspectOnly.checked ? '하지 않음, 검사만' : '작업 사본에서 고치고 다시 잼'}</dd><dt>내 코드</dt><dd>${publish.checked ? '초안 PR로만 올림' : '바뀌지 않음'}</dd>`
       if (saved.github) byId('lr-crumb').textContent = saved.github.repo + (pull ? ` #${pull.number}` : '')
       for (const [key] of providers) { byId(`lr-${key}-url`).disabled = active; byId(`lr-${key}-form`).querySelector('button').disabled = active }
     }
@@ -119,6 +131,15 @@ const DqaLinkedReview = (() => {
       const u = e.target.closest('[data-undo]'); if (!u) return
       if (u.dataset.undo === 'design') { delete saved.design; delete saved.mappings; persist(); showProvider('figma'); sync(); return byId('lr-figma-url').focus() }
       const key = u.dataset.undo; delete saved[key]; delete saved.mappings; persist(); showProvider(key); sync(); byId(`lr-${key}-url`).focus()
+    }
+    byId('lr-pickbox').onchange = e => {
+      const c = e.target.closest('[data-pick]'); if (!c || !saved.design) return
+      const on = new Set(picked()); c.checked ? on.add(c.dataset.pick) : on.delete(c.dataset.pick)
+      saved.design.pick = saved.design.designs.filter(d => on.has(d)); persist(); sync()
+    }
+    byId('lr-pickbox').onclick = e => {
+      const b = e.target.closest('[data-pickall]'); if (!b || !saved.design || active) return
+      saved.design.pick = b.dataset.pickall === '1' ? [...saved.design.designs] : []; persist(); sync()
     }
     const appFolder = byId('lr-app-dir')
     appFolder.value = saved.app_dir || ''
@@ -166,8 +187,11 @@ const DqaLinkedReview = (() => {
       try {
         const job = await api('/api/linked-review/status?run=' + encodeURIComponent(runId))
         if (version !== current) return
+        const wasActive = active
         update(job)
         if (active) poll = setTimeout(() => follow(runId), 1800)
+        // 이 화면에서 지켜보던 검사가 끝나면 결과 화면으로 넘어간다(안내 문구대로). 실패나 주소 확인이 필요하면 머문다
+        else if (wasActive && !['failed', 'interrupted', 'needs_mapping', 'publish_failed'].includes(job.state)) location.hash = '#/runs/' + encodeURIComponent(job.run_id || runId)
       } catch (error) {
         if (version !== current) return
         active = false; setErr('lr-error', error.message); sync()
@@ -187,15 +211,15 @@ const DqaLinkedReview = (() => {
       sync()
       try {
         const run = await api('/api/linked-review/start', {
-          ...(saved.design ? { designs: saved.design.designs, design_label: saved.design.label } : { figma_url: saved.figma.url }),
+          ...(saved.design ? { designs: picked(), design_label: saved.design.label } : { figma_url: saved.figma.url }),
           github_url: saved.github.pull ? saved.github.pull.url : saved.github.url, mode: inspectOnly.checked ? 'inspect' : 'model',
           publish: saved.publish, app_dir: saved.app_dir, mappings
         })
         if (version !== current) return
         saved.run = run.run_id
         persist()
-        update(run)
-        await follow(run.run_id)
+        // 시작하자마자 실시간 검사 화면으로 넘어간다(준비·비교·수정 단계를 그 화면에서 본다)
+        location.hash = '#/runs/' + encodeURIComponent(run.run_id) + '/inspect'
       } catch (error) {
         if (version !== current) return
         active = false; sync(); setErr('lr-error', error.message)

@@ -524,10 +524,26 @@ async function dqaScan (opt) {
   const lin = (x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4) }
   const lum = (c) => 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
   // 뒤 배경: 가장 가까운 불투명 배경 위에, 그 사이 반투명 배경(유리 카드 등)을 차례로 섞은 색. 그림·그라데이션 배경이면 모른다(null)
+  // 손그림 등 SVG로 그린 판: 요소 안(두 단계까지)의 절대 위치 SVG 한 장이 요소를 85% 넘게 덮고 채움이 있으면 그 색이 뒤 배경이다
+  const drawnFill = (el) => {
+    const r = el.getBoundingClientRect(); if (r.width < 8 || r.height < 8) return null
+    for (const k of [...el.children].flatMap((c) => [c, ...c.children])) {
+      const svgs = k.tagName.toLowerCase() === 'svg' ? [k] : [...k.querySelectorAll(':scope > svg, :scope > * > svg')]
+      for (const sv of svgs) {
+        if (css(sv).position !== 'absolute' && css(sv.parentElement).position !== 'absolute') continue
+        const q = sv.getBoundingClientRect()
+        if (q.width < r.width * 0.85 || q.height < r.height * 0.85 || q.width > r.width * 1.3 || q.height > r.height * 1.6) continue
+        const p = sv.querySelector('path, rect, ellipse, polygon'); if (!p) continue
+        const f = css(p).fill; if (f && f !== 'none') return rgba(f)
+      }
+    }
+    return null
+  }
   const bgBehind = (el) => {
     const layers = []; let base = { r: 255, g: 255, b: 255, a: 1 }
     for (let a = el; a; a = a.parentElement) {
       const s = css(a); if (s.backgroundImage && s.backgroundImage !== 'none') return null
+      const d = drawnFill(a); if (d && d.a >= 0.95) { base = d; break }
       const c = rgba(s.backgroundColor); if (c && c.a >= 0.95) { base = c; break }
       if (c && c.a > 0.05) layers.push(c)
     }

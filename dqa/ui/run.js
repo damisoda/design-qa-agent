@@ -126,7 +126,9 @@ window.DqaRun = (() => {
       // 수정은 검사가 끝나고 한참 뒤에 시작할 수 있으므로 그 사이 대기 시간을 빼고, 검사 시간과 수정 기록의 처음부터 끝까지를 더한다
       const fixSecs = ev.filter(e => e.stage === 'fix' || e.stage === 'pr').map(e => Number(e.sec) || 0)
       const checkSec = Number(manifest().total_sec) || ev.filter(e => e.stage !== 'fix' && e.stage !== 'pr').reduce((a, e) => Math.max(a, Number(e.sec) || 0), 0)
-      const sec = running() ? inf.elapsed : (checkSec + (fixSecs.length ? Math.max(...fixSecs) - Math.min(...fixSecs) : 0)) || lastSec || inf.elapsed
+      const fixT0 = Math.min(...ev.filter(e => e.stage === 'fix' || e.stage === 'pr').map(e => Date.parse(e.t)).filter(Number.isFinite))
+      // 수정 중에는 검사 시간에 수정 시작부터 지금까지를 더한다(검사와 수정 사이 대기 시간은 빼고, 수정 기록의 sec는 수정 프로세스 기준이다)
+      const sec = running() ? (Number.isFinite(fixT0) && checkSec ? checkSec + Math.max(0, (Date.now() - fixT0) / 1000) : inf.elapsed) : (checkSec + (fixSecs.length ? Math.max(...fixSecs) - Math.min(...fixSecs) : 0)) || lastSec || inf.elapsed
       const clock = s => { s = Math.round(s); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` }
       $('#rn-clock').textContent = S.live && (running() || sec) ? clock(sec) : ''
       $('#rn-count').textContent = inf.total ? `크기 측정 ${inf.done}/${inf.total}${inf.failed ? `, 실패 ${inf.failed}` : ''}` : running() ? '측정할 크기를 확인하는 중' : ''
@@ -220,7 +222,7 @@ window.DqaRun = (() => {
       const r = latest()
       const measuring = ['measure', 'design', 'interact'].includes((((S.live && S.live.progress) || {}).phase) || 'measure')
       const stageNow = STAGES.find(([k]) => (((S.live && S.live.progress) || {}).stages || {})[k]?.status === 'running')
-      $('#rn-now').innerHTML = !S.live ? '연결하는 중' : running() && !t && !measuring && stageNow ? esc(stageNow[1]) : running() ? (t ? `코드 수정 · ${esc(title((defects().find(x => x.id === t.representative) || {}).screen || ''))}` : r ? `${esc(PHASE_NAME[r.phase] ? { measure: '화면 재기', design: 'Figma 비교', interact: '눌러 보기' }[r.phase] : '검사')} · ${esc(title(r.screen))} <span class="mono">${esc(sizeLabel(r.size))}</span>` : esc(inf.message)) : failure() ? '끝나지 않음' : '검사 끝남'
+      $('#rn-now').innerHTML = !S.live ? '연결하는 중' : running() && !t && !measuring && stageNow ? esc(stageNow[1]) : running() ? (t ? `코드 수정 · ${esc(title((defects().find(x => x.id === t.representative) || {}).screen || ''))}` : r ? `${esc(PHASE_NAME[r.phase] ? { measure: '화면 재기', design: '시안 비교', interact: '눌러 보기' }[r.phase] : '검사')} · ${esc(title(r.screen))} <span class="mono">${esc(sizeLabel(r.size))}</span>` : esc(inf.message)) : failure() ? '끝나지 않음' : '검사 끝남'
       $('#rn-foundN').textContent = ds.length
       $('#rn-foundT').textContent = S.live && S.live.provisional && running() ? '건 발견(측정 중, 묶기 전)' : '건 발견'
       // 세부 작업: 엔진 단계 그대로. 생략한 단계는 빼고, 수정 실행이 있으면 수정과 묶음 검증을 더한다

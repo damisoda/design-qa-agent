@@ -225,7 +225,10 @@ async function codeAgent (d, ctx) {
   const consumer = mapping.candidates[0]
   const consumerEvidence = consumer ? '[데이터가 있는 위치와 표시 코드 후보 — 정적 연결, 원인 미확정]\n'+JSON.stringify(mapping.data)+'\n'+consumer.file+'\n'+consumer.snippet : ''
   const interaction = require('../code/interaction-source').interactionContext(d,{srcRoot,srcDir})
-  const journeyFiles = d.kind === 'journey' && ctx.sourceHints?.length ? '[현재 화면에서 사용하는 프런트 소스 후보] ' + ctx.sourceHints.join(', ') : ''
+  // 화면을 그리는 소스 파일(레시피 힌트)은 결함 종류와 관계없이 알려 준다. 원인 후보를 찾지 못한 결함(실행마다 바뀌는 글자 등)은 이 파일이 출발점이다
+  const journeyFiles = ctx.sourceHints?.length
+    ? (d.kind === 'journey' ? '[현재 화면에서 사용하는 프런트 소스 후보] ' : `[이 화면(${d.screen})을 그리는 소스 파일${(d.causes?.candidates || []).length ? '' : ' — 원인 후보가 없으니 이 파일부터 read로 읽는다'}] `) + ctx.sourceHints.join(', ')
+    : ''
   const journeyEvidence = ctx.journeyEvidence?.length
     ? '[같은 요소를 검증한 각 브라우저 실행]\n' + JSON.stringify(ctx.journeyEvidence) +
       '\n지나간 API 요청이 있으면 응답을 읽고 화면에 전달하는 함수부터 확인한다. 여러 응답을 모두 만족해야 한다.\n'

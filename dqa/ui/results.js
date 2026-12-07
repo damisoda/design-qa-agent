@@ -262,7 +262,9 @@ window.DqaResults = (() => {
     const it = fixItem(d)
     const refixBlocked = !!C.D.fix
     const canFix = !C.ctx.DqaState.incomplete(C.D.m) && (C.D.j.fixable ? C.D.j.fixable.ok : true) && !C.D.j.running
-    const refix = refixBlocked ? `<button class="btn" disabled title="이미 수정 기록이 있는 검사입니다">${Icon('sparkle')}이 결함만 다시 고치고 검증</button><p class="refix">이 검사에는 이미 수정과 검증 기록이 있습니다. 다시 고치면 그 기록을 덮어쓰므로, 새로 검사한 뒤 고쳐 주세요.</p>`
+    // 모델이 데이터 상태 차이·판단 보류로 본 S1은 고칠 코드가 없으므로 수정 버튼을 두지 않는다
+    const stateOnly = d.rule === 'S1' && d.state_judgment?.verdict !== 'code_defect'
+    const refix = stateOnly ? '' : refixBlocked ? `<button class="btn" disabled title="이미 수정 기록이 있는 검사입니다">${Icon('sparkle')}이 결함만 다시 고치고 검증</button><p class="refix">이 검사에는 이미 수정과 검증 기록이 있습니다. 다시 고치면 그 기록을 덮어쓰므로, 새로 검사한 뒤 고쳐 주세요.</p>`
       : canFix ? `<button class="btn" data-refix="1">${Icon('sparkle')}이 결함만 고치고 검증</button>` : `<p class="refix">${esc((C.D.j.fixable && C.D.j.fixable.reason) || '이 검사는 사본을 만들 수 없어 코드를 고치지 않습니다.')}</p>`
     const accept = d.accepted ? `<div class="decided-note">${Icon('check')}<span>의도한 차이로 표시했습니다. 다음 검사부터 접힙니다.</span><button class="linkbtn" data-unaccept="1">되돌리기</button></div>` : `<button class="btn" data-accept="1">${Icon('check')}의도한 것으로 표시</button>`
     const reasonText = d.status_reason ? String(d.status_reason).replace(/^수정 실패:\s*/, '') : ''
@@ -282,6 +284,9 @@ window.DqaResults = (() => {
       : edit ? `<li class="model"><span class="ico">${Icon('sparkle')}</span><div class="bd"><div class="hd">고침<span class="who">모델 판단</span></div><div class="card"><p>${esc(edit.why || '')}</p><div class="fixfile">${Icon('file')}${esc(edit.file)}:${esc(edit.line)}</div><div class="meta">시도 ${(it.attempts || []).length}번</div>
           ${trail.length ? `<details class="more"><summary>${Icon('chevron')}모델이 한 일 ${trail.length}단계</summary><div><ol class="trail">${trail.map(t => `<li><b>${esc(t.action)}</b> ${esc(t.result || '')}</li>`).join('')}</ol></div></details>` : ''}</div></div></li>`
         : `<li class="model noact"><span class="ico">${Icon('sparkle')}</span><div class="bd"><div class="hd">고침<span class="who">모델 판단</span></div><div class="card">${d.verdict === 'combined' ? '이 결함만을 위한 채택된 수정은 없습니다.' : '채택된 수정이 없습니다.'}${trail.length ? `<details class="more"><summary>${Icon('chevron')}모델이 한 일 ${trail.length}단계</summary><div><ol class="trail">${trail.map(t => `<li><b>${esc(t.action)}</b> ${esc(t.result || '')}</li>`).join('')}</ol></div></details>` : ''}</div></div></li>`
+    // S1: 모델이 근거를 들어 데이터·API 상태 차이인지 코드 결함인지 판단한 결과
+    const sj = d.state_judgment
+    const stateStep = sj ? `<li class="model${sj.verdict === 'unclear' ? ' noact' : ''}"><span class="ico">${Icon('sparkle')}</span><div class="bd"><div class="hd">화면 상태 판단<span class="who">모델 판단${sj.model ? ' · ' + esc(sj.model) : ''}</span></div><div class="card"><p><b>${esc(sj.label || '')}</b>${sj.reason ? ' — ' + esc(sj.reason) : ''}</p>${sj.evidence ? `<p class="mono">근거: "${esc(sj.evidence)}"</p>` : ''}${(sj.api || []).length ? `<div class="meta">화면이 받은 API 응답: ${sj.api.map(a => esc(a)).join(' · ')}</div>` : ''}<div class="meta">${sj.verdict === 'code_defect' ? '코드 결함으로 판단해 수정 대상에 넣었습니다.' : '코드를 고치지 않습니다. 시안과 같은 데이터 상태로 맞춘 뒤 다시 재야 합니다.'}${sj.ms ? ` (${(sj.ms / 1000).toFixed(1)}초)` : ''}</div></div></div></li>` : ''
     const sizeRows = d.sizes.map(z => `<div><span class="mono">${esc(sizeLabel(z))}</span>${vd(d.verdict)}<span class="v">${esc(afterValue(d, z))}</span></div>`).join('')
     const proof = `<li class="proof ${d.verdict}"><span class="ico">${Icon(d.verdict === 'failed' ? 'x' : d.verdict === 'verified' ? 'shield' : d.verdict === 'combined' ? 'layers' : 'dash')}</span><div class="bd"><div class="hd">다시 잼<span class="who">독립 측정</span></div><div class="card">
       <p>${!C.D.fix ? '수정하지 않아 다시 재지 않았습니다.' : d.verdict === 'verified' ? '모델과 별개로, 고친 사본을 브라우저로 다시 열어 쟀습니다.' : d.verdict === 'failed' ? '고친 사본을 다시 열어 쟀지만 기준에 못 미쳤습니다.' : d.verdict === 'combined' ? '이 수정만으로는 사라지지 않았고, 검증된 수정을 함께 적용한 사본에서 사라졌습니다.' : d.verdict === 'unmeasured' ? '다시 재지 못했습니다.' : '수정하지 않아 다시 재지 않았습니다.'}</p>
@@ -297,7 +302,7 @@ window.DqaResults = (() => {
         ${act ? `<div style="margin-top:14px">${act}</div>` : ''}</div>
       <div class="sec"><h3>${Icon('list')}찾음, 고침, 다시 잼</h3><ol class="flow">
         <li><span class="ico">${Icon('search')}</span><div class="bd"><div class="hd">찾음<span class="who">브라우저 측정</span></div><p>${esc(w.text || `${d.rule_name} ${before}`)}</p></div></li>
-        ${fixStep}${proof}</ol></div>
+        ${stateStep}${fixStep}${proof}</ol></div>
       ${regress(d)}
       <div class="sec"><h3>${Icon('code')}원인 후보</h3>${causes.length ? causes.slice(0, 4).map(c => `<div class="cause"><code>${esc(c.file)}:${esc(c.line)}</code><button class="linkbtn" data-copy="${esc(c.file)}:${esc(c.line)}">복사</button><span>${esc((c.why || []).join(', '))}</span></div>`).join('') : `<p class="mtext">${esc((d.causes || {}).note || '찾지 못했습니다')}</p>`}
         <div class="choices" style="margin-top:10px">${d.brief ? `<button class="btn" data-copybrief="1">${Icon('file')}이 문제의 수정 요청 복사</button>` : ''}<button class="btn ghost" data-figma="1" hidden>${Icon('frame')}Figma에서 요소 보기</button></div></div>
@@ -416,8 +421,8 @@ window.DqaResults = (() => {
       if (t.closest('[data-unaccept]')) { await ctx.api('/api/unaccept', { run_id: C.id, defect_id: C.st.sel }); return ctx.reload() }
       const cp = t.closest('[data-copy]'); if (cp) return ctx.copy(cp.dataset.copy)
       if (t.closest('[data-copybrief]')) return ctx.copy(byId(C.st.sel).brief || '')
-      const fa = t.closest('[data-fixall]'); if (fa && !fa.disabled) { fa.disabled = true; try { await ctx.api('/api/fix', { run_id: C.id, llm: C.D.m.llm && C.D.m.llm.mode === 'off' ? 'off' : 'auto' }); location.hash = `#/runs/${C.id}/inspect` } catch (err) { ctx.toast(err.message); fa.disabled = false } return }
-      const rf = t.closest('[data-refix]'); if (rf && !rf.disabled) { rf.disabled = true; try { await ctx.api('/api/fix', { run_id: C.id, defect: C.st.sel, llm: C.D.m.llm && C.D.m.llm.mode === 'off' ? 'off' : 'auto' }); location.hash = `#/runs/${C.id}/fix` } catch (err) { ctx.toast(err.message); rf.disabled = false } return }
+      const fa = t.closest('[data-fixall]'); if (fa && !fa.disabled) { fa.disabled = true; try { await ctx.api('/api/fix', { run_id: C.id, llm: 'auto' }); location.hash = `#/runs/${C.id}/inspect` } catch (err) { ctx.toast(err.message); fa.disabled = false } return }
+      const rf = t.closest('[data-refix]'); if (rf && !rf.disabled) { rf.disabled = true; try { await ctx.api('/api/fix', { run_id: C.id, defect: C.st.sel, llm: 'auto' }); location.hash = `#/runs/${C.id}/fix` } catch (err) { ctx.toast(err.message); rf.disabled = false } return }
       const cl = t.closest('[data-collapse]'); if (cl) return C.setCollapsed(cl.dataset.collapse, true)
       const ex = t.closest('[data-expand]'); if (ex) return C.setCollapsed(ex.dataset.expand, false)
     }

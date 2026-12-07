@@ -72,3 +72,62 @@ test('값이 없는 시안 항목(M1)은 "undefined → undefined" 대신 측정
   const x = { rule: 'X1', widths: [{ w: 390, h: 844, text: '' }], design: { values: [{ prop: '요소', design: '없음', impl: '화면 목록', at: 'base' }] } }
   assert.match(t.fact(x), /없음 → 화면 목록/)
 })
+
+test('렌더 전 템플릿 자리({{...}})가 든 글자는 시안 글자로 넣지 않고, 상자 이름에서도 지운다', () => {
+  const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height })
+  const dom = {
+    boxes: [{ i: 1, box: box(20, 700, 350, 52), raw: { hex: '#EEEEEE', a: 1 }, button: true, buttonText: '{{count}}장 올리기', radius: 26, anc: [] }],
+    texts: [
+      { i: 2, line: box(24, 80, 200, 20), full: '{{cur.kind}} · {{pos}} / {{total}}', style: {}, anc: [] },
+      { i: 3, line: box(24, 120, 200, 20), full: '지수 응답 · {{cur.friend}}', style: {}, anc: [] },
+      { i: 4, line: box(24, 160, 200, 30), full: '같은 순간이 맞나요?', style: {}, anc: [] },
+      { i: 5, line: box(150, 714, 90, 24), full: '{{count}}장 올리기', style: {}, anc: [1] }
+    ]
+  }
+  const spec = toSpec(dom, { title: '후보 확인', w: 390, h: 844 })
+  const texts = []
+  const walk = (ns) => ns.forEach(n => { if (n.type === 'TEXT') texts.push(n.text.content); if (n.children) walk(n.children) })
+  walk(spec.nodes)
+  assert.deepEqual(texts, ['같은 순간이 맞나요?'])
+  assert.equal(spec.nodes.find(n => n.type === 'FRAME').name, 'Button 장 올리기')
+  assert.equal(spec.skipped_template_texts.length, 3)
+  assert.equal(toSpec({ texts: [dom.texts[2]] }, { title: 'x', w: 390, h: 844 }).skipped_template_texts, undefined, '템플릿이 없으면 필드도 없다')
+})
+
+
+test('아티팩트 캡처 전에 기본값, 조건 분기와 반복 목록을 렌더링한다', async () => {
+  const { launch } = require('../measure/browser')
+  const { renderArtifactTemplate } = require('../design/artifact-template')
+  const browser = await launch()
+  try {
+    const page = await browser.newPage()
+    await page.setContent(`
+      <x-dc>
+        <h1>{{title}}</h1>
+        <sc-if value="{{ready}}"><button>준비 완료</button></sc-if>
+        <sc-for list="{{items}}" as="item"><p aria-label="{{item.name}}">{{item.name}}</p></sc-for>
+      </x-dc>
+      <script type="text/x-dc" data-dc-script data-props='{"phase":{"default":"분석 중"}}'>
+        class Component extends DCLogic {
+          renderVals () {
+            return { title: this.props.phase, ready: false, items: [{ name: '하루' }, { name: '지수' }] }
+          }
+        }
+      </script>
+    `)
+    await page.evaluate(renderArtifactTemplate)
+    assert.equal(await page.locator('h1').textContent(), '분석 중')
+    assert.equal(await page.locator('button').count(), 0)
+    assert.deepEqual(await page.locator('p').allTextContents(), ['하루', '지수'])
+    assert.equal(await page.getByLabel('지수').count(), 1)
+  } finally { await browser.close() }
+})
+
+test('검사 준비 단계: 화면 이름으로 시작 주소, 단계, 저장소 값을 레시피에 넣고 없는 화면은 그대로 둔다', () => {
+  const { prepared } = require('../server/local-selection')
+  const prep = { screens: { Room: { set_storage: { s: 1 }, start: { path: '/' }, steps: [{ click: { text: '새 방' } }], ready: { text: '초대 코드' } } } }
+  assert.deepEqual(prepared(prep, { screen_name: 'Room', path: '/dqa-screen/Room' }), { set_storage: { s: 1 }, start: { path: '/' }, steps: [{ click: { text: '새 방' } }], ready: { stable_ms: 400, text: '초대 코드' } })
+  assert.deepEqual(prepared(prep, { screen_name: 'Login', path: '/dqa-screen/Login' }), {})
+  assert.deepEqual(prepared(null, { screen_name: 'Room' }), {})
+  assert.equal(prepared({ screens: { Room: { start: { path: 'https://evil' } } } }, { screen_name: 'Room' }).start, undefined, '외부 주소는 시작 주소로 쓰지 않는다')
+})

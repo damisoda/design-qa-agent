@@ -54,7 +54,7 @@ test('RAG 근거 누락: 모델 연결이 살아 있어도 계획이 빠진 조�
  assert.doesNotThrow(()=>validateCoverage([{id:'home/click',recipe:'interaction-width'}],inventory))
 })
 
-test('RAG 규칙 범위: 구현된 24개 코드 모두 카드가 있고 역사적 코드 의미를 혼동하지 않음',()=>{
+test('RAG 규칙 범위: 구현된 25개 코드 모두 카드가 있고 역사적 코드 의미를 혼동하지 않음',()=>{
  const cards=require('../dify/rag/corpus.json');const rules=cards.filter(c=>c.meta.kind==='rule')
  const implemented=new Set([...Object.keys(require('../measure/cluster').RULE_NAME),...Object.keys(require('../design/compare').RULE_NAME),'I1','I2','I3','I4'])
  assert.deepEqual(new Set(rules.map(c=>c.meta.rule)),implemented)

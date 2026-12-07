@@ -260,6 +260,7 @@ function registerScreens (folder, pairs, images, dir, cfg) {
       id: screen.id,
       path: screen.path,
       manual: screen.manual,
+      source: screen.source,
       variant: frame.source === 'library' ? 'library:' + hash(frame.id) : frameKey(frame),
       viewport_width: frame.width,
       viewport_height: frame.height
@@ -278,6 +279,15 @@ function registerScreens (folder, pairs, images, dir, cfg) {
     ollama: { url: 'http://127.0.0.1:11434', model: process.env.DQA_MCP_MODEL || 'qwen3.5:4b', num_ctx: 16384 }
   })
   return file
+}
+
+// 저장소별 검사 준비 단계: 앱 폴더의 .dqa.json "prepare"가 있으면 그것, 없으면 dqa에 둔 파일
+function preparationFor (repo, app) {
+  const own = readJSON(path.join(app, '.dqa.json'), {}).prepare
+  if (own && typeof own === 'object') return own
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo || '')) return null
+  const file = path.join(__dirname, '..', 'recipes', 'prepare', repo.replace('/', '__') + '.json')
+  return fs.existsSync(file) ? readJSON(file, null) : null
 }
 
 async function run (id, services = {}) {
@@ -307,10 +317,13 @@ async function run (id, services = {}) {
     const info = require('../server/local-selection').inspect(app, cfg)
     // 검사용 빌드에만 쓰는 예시 모드 값. dqa가 만든 작업 사본에만 적고 저장소에는 올리지 않는다
     const demo = info.demo_env || {}
-    if (Object.keys(demo).length) {
+    // 화면을 열기 전 준비 단계(예시 계정 로그인, 방 만들기 등). 저장소의 .dqa.json이 먼저고,
+    // 저장소를 바꾸지 않을 때는 dqa 쪽 recipes/prepare/<소유자>__<저장소>.json을 쓴다
+    const prepare = preparationFor(repository.repo, app)
+    if (Object.keys(demo).length || prepare) {
       const conf = path.join(app, '.dqa.json')
       const current = readJSON(conf, {})
-      writeJSON(conf, { ...current, env: { ...demo, ...(current.env || {}) } })
+      writeJSON(conf, { ...current, ...(Object.keys(demo).length && { env: { ...demo, ...(current.env || {}) } }), ...(prepare && { prepare }) })
     }
     // PR 링크면 PR에서 바뀐 화면 파일만 검사한다
     const appRel = path.relative(fs.realpathSync(clone), app).split(path.sep).join('/')
@@ -353,6 +366,14 @@ async function run (id, services = {}) {
       const published = await (services.publish || publishDraft)(job, dir, app)
       save('published', { pr: published })
     } else save(repair.state, result)
+    // 검사만 한 실행은 사람이 결과를 보는 동안 수정 전 기준을 미리 잰다(수정 버튼을 누르면 그 측정을 쓴다)
+    if (job.mode === 'inspect' && repair.state === 'inspected' && cfg.performance?.prewarm_baseline && !services.repair) {
+      try {
+        spawn(process.execPath, [path.join(__dirname, '..', 'cli.js'), 'fix', '--run', id, '--baseline-only', '--llm', 'off'], {
+          cwd: path.join(__dirname, '..'), env: { ...cleanEnv(), DQA_QUIET: '1' }, detached: true, stdio: 'ignore'
+        }).unref()
+      } catch (error) { console.error('수정 전 기준 미리 재기 실패', error.message) }
+    }
   } catch (error) {
     save(job.state === 'publishing' ? 'publish_failed' : 'failed', { error: error.message })
   } finally {
@@ -367,9 +388,19 @@ async function cloneRepository (repository, dest) {
   })
   if (repository.pull) {
     // PR 커밋 하나만 받는다(병합된 PR은 병합 커밋)
+    // 같은 커밋은 GitHub에서 한 번만 받는다(로컬 보관소에 커밋별 ref로 남겨 다음 실행은 디스크에서 가져온다)
+    const sha = repository.pull.sha
+    const cache = path.join(STATE, 'git-cache', String(repository.repo || 'repo').replace(/[^\w.-]+/g, '__') + '.git')
+    let source = repository.url + '.git'; let ref = sha
+    try {
+      if (!fs.existsSync(cache)) { fs.mkdirSync(cache, { recursive: true }); await git(['init', '--bare', '-q'], cache) }
+      const have = await git(['cat-file', '-e', sha + '^{commit}'], cache).then(() => true, () => false)
+      if (!have) await git(['fetch', '-q', '--depth', '1', '--', repository.url + '.git', `${sha}:refs/dqa/${sha}`], cache)
+      source = 'file://' + cache; ref = `refs/dqa/${sha}`
+    } catch (error) { console.error('커밋 보관소를 쓰지 못해 GitHub에서 바로 받습니다:', error.message) }
     fs.mkdirSync(dest, { recursive: true })
     await git(['init', '-q'], dest)
-    await git(['fetch', '--depth', '1', '--', repository.url + '.git', repository.pull.sha], dest)
+    await git(['fetch', '--depth', '1', '--', source, ref], dest)
     await git(['checkout', '-q', '--detach', 'FETCH_HEAD'], dest)
     return git(['rev-parse', 'HEAD'], dest)
   }

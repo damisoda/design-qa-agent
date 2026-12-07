@@ -20,11 +20,44 @@ function dqaDesignDom (opt) {
     const layers = []; let base = { r: 255, g: 255, b: 255 }
     for (let a = el; a; a = a.parentElement) {
       const s = css(a); if (s.backgroundImage && s.backgroundImage !== 'none') return null
+      const d = drawnPaint(a); const dc = d && d.fill ? rgba(d.fill) : null
+      if (dc && dc.a >= 0.95) { base = dc; break }
       const c = rgba(s.backgroundColor); if (c && c.a >= 0.95) { base = c; break }
       if (c && c.a > 0.05) layers.push(c)
     }
     for (let i = layers.length - 1; i >= 0; i--) base = mix(layers[i], base, layers[i].a)
     return base
+  }
+  // 손그림 등 SVG로 그린 판: 요소 안(두 단계까지)의 절대 위치 SVG 또는 SVG 묶음 층이 요소를 85% 넘게 덮으면
+  // 그 채움(한 장이 덮을 때)과 선을 요소의 배경·테두리로 본다. 카드 윤곽은 위·아래 띠 여러 장으로 그리기도 한다
+  const drawnPaint = (el) => {
+    const r = el.getBoundingClientRect(); if (r.width < 8 || r.height < 8) return null
+    const covers = (q, k) => q.width >= r.width * k && q.height >= r.height * k && q.width <= r.width * 1.3 && q.height <= r.height * 1.6
+    const abs = (e) => getComputedStyle(e).position === 'absolute'
+    const kids = [...el.children].flatMap((c) => [c, ...c.children])
+    let fill = null; let stroke = null
+    for (const k of kids) {
+      const isSvg = k.tagName.toLowerCase() === 'svg'
+      const svgs = isSvg ? [k] : [...k.querySelectorAll(':scope > svg, :scope > * > svg')]
+      if (!svgs.length || !(abs(k) || (isSvg && abs(k.parentElement)))) continue
+      const u = svgs.map((s) => s.getBoundingClientRect()).reduce((a, q) => ({ left: Math.min(a.left, q.left), top: Math.min(a.top, q.top), right: Math.max(a.right, q.right), bottom: Math.max(a.bottom, q.bottom) }), { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity })
+      if (!covers({ width: u.right - u.left, height: u.bottom - u.top }, 0.8)) continue
+      for (const s of svgs) {
+        const p = s.querySelector('path, rect, ellipse, polygon'); if (!p) continue
+        const ps = getComputedStyle(p); const sw = parseFloat(ps.strokeWidth) || 0
+        if (!stroke && ps.stroke && ps.stroke !== 'none' && sw > 0) stroke = { w: Math.max(1, Math.round(sw)), color: ps.stroke }
+        if (!fill && ps.fill && ps.fill !== 'none' && covers(s.getBoundingClientRect(), 0.85)) fill = ps.fill
+      }
+      if (fill || stroke) break
+    }
+    return fill || stroke ? { fill, stroke } : null
+  }
+  // 화면 안에 있는데 가운데 점에서 다른 요소(시트·모달 뒤판)에 가려 보이지 않는 버튼
+  const coveredAt = (el, r) => {
+    const x = r.left + r.width / 2; const y = r.top + r.height / 2
+    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return false
+    const hit = document.elementFromPoint(x, y)
+    return !!hit && !el.contains(hit) && !hit.contains(el)
   }
   // 글꼴이 이 브라우저에 실제로 있는지(없으면 대체 글꼴로 그려진다): 대체 글꼴만 쓸 때와 폭이 같으면 없는 것
   const famCache = {}
@@ -59,7 +92,7 @@ function dqaDesignDom (opt) {
   const ids = new Map(); all.forEach((el, i) => { ids.set(el, i); el.setAttribute('data-dqa-i', String(i)) })
   const anc = (el) => { const out = []; for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) if (ids.has(a)) out.push(ids.get(a)); return out }
   const components = el => { const key=Object.keys(el).find(k=>k.startsWith('__reactFiber$')); const out=[]; let f=el[key],count=0;while(f&&count++<50){const t=f.type,n=t&&(t.displayName||t.name||t.render?.displayName||t.render?.name);if(n&&!out.includes(n))out.push(n);f=f.return}return out.slice(0,12) }
-  const meta = (el) => ({ i: ids.get(el), components: components(el), tag: el.tagName.toLowerCase(), cls: [...el.classList].slice(0, 6), pcls: el.parentElement ? [...el.parentElement.classList].slice(0, 4) : [], label: label(el), path: domPath(el), anc: anc(el) })
+  const meta = (el) => ({ i: ids.get(el), components: components(el), tag: el.tagName.toLowerCase(), cls: [...el.classList].slice(0, 6), pcls: el.parentElement ? [...el.parentElement.classList].slice(0, 4) : [], label: label(el), path: domPath(el), anc: anc(el), ...(el.closest('[aria-disabled="true"], :disabled') ? { off: true } : {}) })
   const out = { vw: innerWidth, vh: innerHeight, doc_h: document.documentElement.scrollHeight, texts: [], boxes: [], imgs: [] }
   for (const el of all) {
     if (!visible(el)) continue
@@ -93,12 +126,16 @@ function dqaDesignDom (opt) {
         bg: hex(bg), display: s.display
       })
     }
-    const bg = rgba(s.backgroundColor); const bw = parseFloat(s.borderTopWidth); const hasBorder = bw > 0 && s.borderTopStyle !== 'none'
+    const drawn = drawnPaint(el)
+    const cssBg = rgba(s.backgroundColor); const dFill = drawn && drawn.fill ? rgba(drawn.fill) : null
+    const bg = dFill && dFill.a > 0.05 ? dFill : cssBg
+    const cssBw = parseFloat(s.borderTopWidth); const bc = rgba(s.borderTopColor); const cssBorder = cssBw > 0 && s.borderTopStyle !== 'none' && !!bc && bc.a > 0.05 // 투명한 테두리는 보이지 않는다
+    const bw = cssBorder ? cssBw : drawn && drawn.stroke ? drawn.stroke.w : 0; const hasBorder = bw > 0
     const button = el.tagName === 'BUTTON' || el.getAttribute('role') === 'button' ||
       (el.tabIndex === 0 && s.cursor === 'pointer' && !el.matches('a, input, select, textarea'))
     const isCtrl = button || /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)
     if (((bg && bg.a > 0.05) || hasBorder || isCtrl || (s.backgroundImage && s.backgroundImage !== 'none')) && r.width >= 8 && r.height >= 8) {
-      out.boxes.push({ ...meta(el), ...(button ? { button, buttonText: norm(el.innerText), viewportTop: R(r.top) } : {}), box: box(r), ph: /^(INPUT|TEXTAREA)$/.test(el.tagName) ? norm(el.placeholder || el.value) || null : null, fill: bg && bg.a > 0.05 ? hex(bgOf(el)) : null, raw: bg && bg.a > 0.05 ? { hex: hex(bg), a: Math.round(bg.a * 100) / 100 } : null, gradient: !!(s.backgroundImage && s.backgroundImage !== 'none' && /gradient/.test(s.backgroundImage)), border: hasBorder ? { w: bw, color: hex(rgba(s.borderTopColor)) } : null, radius: parseFloat(s.borderTopLeftRadius) || 0, display: s.display, bgimg: !!(s.backgroundImage && s.backgroundImage !== 'none' && !/gradient/.test(s.backgroundImage)) })
+      out.boxes.push({ ...meta(el), ...(button ? { button, buttonText: norm(el.innerText), viewportTop: R(r.top), ...(coveredAt(el, r) ? { covered: true } : {}) } : {}), box: box(r), ph: /^(INPUT|TEXTAREA)$/.test(el.tagName) ? norm(el.placeholder || el.value) || null : null, fill: bg && bg.a > 0.05 ? hex(bgOf(el)) : null, ...(drawn ? { drawn: true } : {}), raw: bg && bg.a > 0.05 ? { hex: hex(bg), a: Math.round(bg.a * 100) / 100 } : null, gradient: !!(s.backgroundImage && s.backgroundImage !== 'none' && /gradient/.test(s.backgroundImage)), border: hasBorder ? { w: bw, color: hex(rgba(cssBorder ? s.borderTopColor : drawn.stroke.color)) } : null, radius: parseFloat(s.borderTopLeftRadius) || 0, display: s.display, bgimg: !!(s.backgroundImage && s.backgroundImage !== 'none' && !/gradient/.test(s.backgroundImage)) })
     }
     if (el.tagName === 'IMG') out.imgs.push({ ...meta(el), box: box(r), radius: parseFloat(s.borderTopLeftRadius) || 0, border: hasBorder ? { w: bw, color: hex(rgba(s.borderTopColor)) } : null, fit: s.objectFit, natural: [el.naturalWidth, el.naturalHeight], src: (el.getAttribute('src') || '').slice(0, 80) })
   }
