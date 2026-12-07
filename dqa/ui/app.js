@@ -180,11 +180,14 @@ function viewNew () {
     <main class="wrap new-simple"><div class="import-heading"><span class="page-kicker">새 검사</span><h1>어떤 화면을 비교할까요?</h1><p class="muted">Figma 시안과 로컬 화면을 연결하면, 문제를 찾아 사본에서 수정하고 다시 검증합니다.</p></div>
     <form class="card form" id="nf">
       <div class="comparison-pair">${DqaFigma.html(st, DESIGNS)}<section class="local-target"><div class="section-heading"><span class="step-number">02</span><div><h2>로컬 화면 연결</h2><p class="hint">프로젝트를 선택하고 시안에 대응하는 화면을 고르세요.</p></div></div><div class="project-location">${target}</div><div id="local-target">${DqaTarget.card(st, DESIGNS || [])}</div></section></div><section id="comparison-summary" class="comparison-summary">${DqaTarget.summary(st, DESIGNS)}</section>
-      <div class="check-defaults"><span class="step-number">03</span><div><b>연결한 화면으로 검사 시작</b><p class="hint">Dify 검사 → 모델의 코드 수정 → 재검증. 원본 적용은 결과를 확인한 뒤 승인합니다.</p></div></div>
+      <div class="check-defaults"><span class="step-number">03</span><div><b>연결한 화면으로 검사 시작</b><p class="hint">이 컴퓨터에서 화면을 열어 시안과 비교합니다. 원본 적용은 결과를 확인한 뒤 승인합니다.</p>
+        <div class="check-mode" role="radiogroup" aria-label="검사 방식"><label><input type="radio" name="check-mode" value="check" ${st.autofix ? '' : 'checked'}> 검사만</label><label><input type="radio" name="check-mode" value="fix" ${st.autofix ? 'checked' : ''}> 검사 후 사본에서 수정하고 다시 검증</label></div>
+        <label class="check-llm"><input type="checkbox" data-opt="llm" ${st.llm ? 'checked' : ''}> 문제 설명에 로컬 모델 사용(환경 확인에서 연결된 Ollama)</label></div></div>
       <p class="err" id="nerr" role="alert">${esc(st.err)}</p><div class="formfoot"><span class="hint">검사 중인 화면 · 발견한 문제 · 실행 로그를 함께 확인하세요.</span><button type="submit" class="btn primary big">검사 시작</button></div>
     </form></main>`
   $$('[data-k]').forEach(i => { i.oninput = i.onchange = () => { st[i.dataset.k] = i.value } })
   $$('[data-opt]').forEach(i => { i.onchange = () => { st[i.dataset.opt] = i.checked } })
+  $$('input[name="check-mode"]').forEach(i => { i.onchange = () => { st.autofix = i.value === 'fix' } })
   $$('[data-design]').forEach(i => { i.onchange = () => { st.designs = { ...(st.designs || {}), [i.dataset.design]: i.value }; viewNew() } })
   $$('[data-kind]').forEach(b => { b.onclick = () => { st.kind = b.dataset.kind; st.recipes = new Set(); st.designs = {}; st.advanced = true; viewNew() } })
   $$('[data-recipe]').forEach(i => { i.onchange = () => { st.recipesTouched = true; if (i.checked) st.recipes.add(i.dataset.recipe); else st.recipes.delete(i.dataset.recipe); viewNew() } })

@@ -912,3 +912,6 @@ pre.patch .add { background: var(--pass-bg); color: var(--pass); }
 .split:focus-visible:where(:not(.rs *)) { outline: none; }
 .work-panels.qcol #splitQ, .work-panels.icol #splitI { visibility: hidden; pointer-events: none; }
 .work-panels .side > .phead:where(:not(.rs *)), .work-panels .side > .rail:where(:not(.rs *)) { order: -2; }
+.check-mode { display:flex; flex-wrap:wrap; gap:6px 18px; margin-top:8px; font-size:13px; }
+.check-mode label, .check-llm { display:inline-flex; align-items:center; gap:6px; }
+.check-llm { margin-top:6px; font-size:13px; color:var(--muted, #555); }

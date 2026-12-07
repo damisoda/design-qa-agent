@@ -341,6 +341,7 @@ const OPENAPI = (cfg) => ({
 
 function startWebCheck (body, cfg, reportOnly) {
   if (current || webJob) throw Object.assign(new Error('이미 검사가 진행 중입니다. 완료하거나 중지한 뒤 시작하세요'), { code: 409 })
+  if (!reportOnly && (cfg.web_engine || 'local') !== 'dify') return startLocalWebCheck(body, cfg)
   const args = reportOnly ? null : toArgs({ ...body, llm: 'off' }, cfg)
   const id = reportOnly || `${stamp()}_${randomUUID().slice(0, 6)}_ui`
   const token = randomUUID(); const dir = path.join(RUNS, id); fs.mkdirSync(dir, { recursive: true })
@@ -360,6 +361,18 @@ function startWebCheck (body, cfg, reportOnly) {
       if (m.status === 'done') { try { startWebFix({ run_id: id, llm: body.repair_llm || body.llm, repair_mode: body.repair_mode }, cfg) } catch (e) { writeJSON(path.join(dir, 'task_error.json'), { kind: 'fix', error: e.message }) } }
     }
   })
+  return id
+}
+
+// 화면에서 시작한 검사를 Dify 없이 이 컴퓨터의 CLI 검사로 돌린다(web_engine이 'dify'일 때만 Dify 워크플로).
+// 문제 설명 모델은 화면에서 고른 대로(로컬 Ollama), 자동 수정은 '검사 후 사본에서 수정'을 골랐을 때만 이어서 돌린다
+function startLocalWebCheck (body, cfg) {
+  const args = toArgs(body, cfg)
+  const id = `${stamp()}_${randomUUID().slice(0, 6)}_ui`
+  const next = body.autofix && body.kind !== 'url'
+    ? (rid) => ['fix', '--run', rid, '--llm', (body.repair_llm || body.llm) === 'off' ? 'off' : 'auto', ...(body.repair_mode === 'model-only' ? ['--repair-mode', 'model-only'] : [])]
+    : null
+  startCheck(args, null, next, id)
   return id
 }
 
