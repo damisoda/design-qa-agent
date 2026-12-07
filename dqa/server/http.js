@@ -426,7 +426,6 @@ async function handle (req, res, cfg) {
   if (['/api/designs', '/api/figma/plugin'].includes(p) && (req.method === 'POST' || req.method === 'OPTIONS')) figmaCors(req, res) // 플러그인은 보내기만 한다. 목록 읽기는 열지 않는다
   if (req.method === 'OPTIONS') { if (['/api/designs', '/api/figma/plugin'].includes(p) && req.headers.origin === 'null') { res.writeHead(204); return res.end() } return send(res, 403, { ok: false }) }
   if (req.method === 'GET') {
-    if (p === '/demo' || p === '/demo/') return sendFile(res, path.join(UI, 'demo.html'))
     if (p === '/api/demo') return send(res, 200, require('./app-demo').info(u.searchParams.get('app') || 'fieldwork'))
     if (p.startsWith('/demo/')) { const f = require('./app-demo').asset(p); return f ? sendFile(res, f) : send(res, 404, { error: '검증된 데모 파일이 없습니다' }) }
     if (p === '/' || p === '/index.html') return sendFile(res, path.join(UI, 'index.html'))

@@ -6,7 +6,6 @@
 window.DqaRun = (() => {
   const R = () => window.DqaResults
   const PHASE_NAME = { measure: '측정 중', design: 'Figma 비교 중', interact: '눌러 보는 중' }
-  const SIDE_NAME = { head: '구현 화면', base: '비교 기준(이전 코드)' }
   const STAGES = [['prepare', '작업 사본 만들기'], ['design', 'Figma 시안 연결'], ['interact', '버튼 눌러 보기'], ['ios', '아이폰 사파리 검사'], ['measure', '화면 재기'], ['journey', '사용자 흐름 확인'], ['verify', '재측정과 이전 코드 비교'], ['cause', '원인 파일 찾기'], ['judge', '문제 설명 정리']]
   const LBL = { found: '발견', fixing: '수정 중', verified: '수정 검증됨', combined: '함께 적용으로 해결', failed: '수정 실패', open: '수정 안 함', unmeasured: '측정 안 됨' }
   const sizeLabel = s => String(s || '').replace('x', '×')
@@ -71,9 +70,10 @@ window.DqaRun = (() => {
       if (!m.summary) return m.error || (p && p.error) || '검사 결과 요약이 없습니다'
       if (p && ['failed', 'cancelled', 'timeout'].includes(p.state)) return p.error || p.message || '검사 파이프라인이 끝나지 않았습니다'
       if (fp && ['failed', 'cancelled', 'timeout'].includes(fp.state)) return fp.error || fp.message || '수정 실행이 끝나지 않았습니다'
+      const te = S.full && S.full.task_error; if (te && te.kind === 'fix' && !(fixRec() && fixRec().items)) return te.error || '수정 실행이 끝나지 않았습니다'
       return null
     }
-    const fixFailed = () => { const fp = S.full && S.full.fix_pipeline; return !!(fp && ['failed', 'cancelled', 'timeout'].includes(fp.state)) }
+    const fixFailed = () => { const fp = S.full && S.full.fix_pipeline; const te = S.full && S.full.task_error; return !!(fp && ['failed', 'cancelled', 'timeout'].includes(fp.state)) || !!(te && te.kind === 'fix' && !(fixRec() && fixRec().items)) }
     const partial = () => terminal() && ctx.DqaState.incomplete(manifest())
 
     // 수정 실행 중 지금 고치는 작업(app_plan의 inspecting, replanning)
@@ -107,11 +107,11 @@ window.DqaRun = (() => {
 
     // ── 그리기 ──
     function renderTop () {
-      const m = manifest(); const steps = R().STEPS.map((label, i) => { const n = i + 1; const inner = `<span class="sn">${n < 3 ? Icon('check') : n}</span>${label}`; return n === 3 ? `<li class="now" aria-current="step">${inner}</li>` : n < 3 ? `<li class="done">${inner}</li>` : n === 4 && terminal() && m.summary ? `<li><a href="#/runs/${esc(id)}">${inner}</a></li>` : `<li>${inner}</li>` }).join('<li class="sep" aria-hidden="true"></li>')
+      const m = manifest(); const steps = R().STEPS.map((label, i) => { const n = i + 1; const inner = `<span class="sn">${n < 3 ? Icon('check') : n}</span>${label}`; return n === 3 ? `<li class="now" aria-current="step">${inner}</li>` : n < 3 ? `<li class="done">${inner}</li>` : n === 4 && terminal() && m.summary && defects().length ? `<li><a href="#/runs/${esc(id)}">${inner}</a></li>` : `<li>${inner}</li>` }).join('<li class="sep" aria-hidden="true"></li>')
       const where = (m.local && m.local.project) || (m.targets && m.targets.head && (m.targets.head.ref || m.targets.head.url)) || ''
       const t = String(m.title || '').replace(/\s*·\s*[^·]+\(작업 중\)$/, '')
       const wide = sizes().some(s => R().isWide(s))
-      const act = running() ? `<button class="btn" id="rn-stop" type="button">${Icon('stop')}검사 멈추기</button>` : m.summary ? `<a class="btn primary" href="#/runs/${esc(id)}">${Icon('check')}결과 확인</a>` : '<a class="btn" href="#/new">다시 검사</a>'
+      const act = running() ? `<button class="btn" id="rn-stop" type="button">${Icon('stop')}검사 멈추기</button>` : ''
       const html = `<header class="top"><a class="mark" href="#/" aria-label="DQA 처음 화면">${R().MARK}dqa</a>
         <div class="crumbs" title="${esc(t)}">${Icon(wide ? 'monitor' : 'phone')}<span>${esc(String(where).replace(/^\/Users\/[^/]+/, '~'))}</span><span aria-hidden="true">/</span><b>${esc(t || '새 검사')}</b></div>
         <ol class="steps" aria-label="검사 단계">${steps}</ol><div class="actions">${act}</div></header>`
@@ -123,7 +123,10 @@ window.DqaRun = (() => {
       // 걸린 시간: 진행 중이면 시작부터 지금까지, 끝났으면 마지막 실행 기록의 시각(명령줄 실행은 파이프라인 종료 시각이 없다)
       const ev = (S.live && S.live.events) || []
       const lastSec = ev.reduce((a, e) => Math.max(a, Number(e.sec) || 0), 0)
-      const sec = running() ? inf.elapsed : (Number(manifest().total_sec) || lastSec || inf.elapsed)
+      // 수정은 검사가 끝나고 한참 뒤에 시작할 수 있으므로 그 사이 대기 시간을 빼고, 검사 시간과 수정 기록의 처음부터 끝까지를 더한다
+      const fixSecs = ev.filter(e => e.stage === 'fix' || e.stage === 'pr').map(e => Number(e.sec) || 0)
+      const checkSec = Number(manifest().total_sec) || ev.filter(e => e.stage !== 'fix' && e.stage !== 'pr').reduce((a, e) => Math.max(a, Number(e.sec) || 0), 0)
+      const sec = running() ? inf.elapsed : (checkSec + (fixSecs.length ? Math.max(...fixSecs) - Math.min(...fixSecs) : 0)) || lastSec || inf.elapsed
       const clock = s => { s = Math.round(s); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` }
       $('#rn-clock').textContent = S.live && (running() || sec) ? clock(sec) : ''
       $('#rn-count').textContent = inf.total ? `크기 측정 ${inf.done}/${inf.total}${inf.failed ? `, 실패 ${inf.failed}` : ''}` : running() ? '측정할 크기를 확인하는 중' : ''
@@ -135,7 +138,7 @@ window.DqaRun = (() => {
       const el = $('#rn-done')
       if (!terminal()) { el.innerHTML = ''; return }
       const fail = failure(); const m = manifest(); const ds = defects(); const f = fixRec(); const B = (S.full && S.full.fix_bundle) || { verified: false }
-      if (fail) { el.innerHTML = `<div class="done2 muted" role="status"><div><b>${esc(fail)}</b><p>${m.summary && fixFailed() ? `검사 결과(문제 ${ds.length}건)는 그대로 남아 있습니다. 원인을 해결한 뒤 결과 화면에서 수정을 다시 시작하세요.` : `완료한 측정은 남아 있습니다.${m.summary ? ' 결과에서 확인할 수 있습니다.' : ''}`}</p></div>${m.summary && fixFailed() ? '' : '<a class="btn" href="#/new">다시 검사</a>'}${m.summary ? `<a class="btn primary" href="#/runs/${esc(id)}">결과 확인</a>` : ''}</div>`; return }
+      if (fail) { el.innerHTML = `<div class="done2 muted" role="status"><div><b>${esc(fail)}</b><p>${m.summary && fixFailed() ? `검사 결과(문제 ${ds.length}건)는 그대로 남아 있습니다. 원인을 해결한 뒤 결과 화면에서 수정을 다시 시작하세요.` : `완료한 측정은 남아 있습니다.${m.summary ? ' 결과에서 확인할 수 있습니다.' : ''}`}</p></div>${m.summary && fixFailed() ? '' : '<a class="btn" href="#/new">다시 검사</a>'}${m.summary && ds.length ? `<a class="btn primary" href="#/runs/${esc(id)}">결과 확인</a>` : ''}</div>`; return }
       const cnt = { verified: 0, combined: 0, failed: 0, open: 0, unmeasured: 0 }
       for (const d of ds) { const v = d.status === 'not_fixed' || !d.status ? 'open' : d.status; if (cnt[v] != null) cnt[v]++ }
       const action = cnt.open + cnt.failed
@@ -145,7 +148,7 @@ window.DqaRun = (() => {
         : B.verified ? (JN ? `검증된 수정을 함께 적용해도 새 결함이나 나빠진 곳은 없었습니다. 다만 ${esc(JN.short)}.` : '검증된 수정을 함께 적용해도 새 결함이나 나빠진 곳이 없었습니다.')
           : `함께 적용 회귀 검증은 끝나지 않았습니다(${esc(B.reason || '묶음 결과 없음')}). 묶음 전체 적용은 할 수 없습니다.`
       const head = f ? `문제 ${ds.length}건을 찾았고, 사람이 볼 것이 ${action}건입니다` : `문제 ${ds.length}건을 찾았습니다`
-      el.innerHTML = `<div class="done2"><div><b>${head}</b>${parts.length ? `<p class="parts">${parts.map(([v, n, l]) => `<span><i class="sw ${v}"></i>${l} ${n}</span>`).join('')}</p>` : ''}${partial() ? '<p>일부 화면과 크기를 재지 못했습니다. 재지 못한 범위는 결함 없음으로 판정하지 않습니다.</p>' : ''}<p>${bundleLine}</p></div><a class="btn primary lg" href="#/runs/${esc(id)}" id="rn-toresults">결과 확인${Icon('arrow')}</a></div>`
+      el.innerHTML = `<div class="done2"><div><b>${head}</b>${parts.length ? `<p class="parts">${parts.map(([v, n, l]) => `<span><i class="sw ${v}"></i>${l} ${n}</span>`).join('')}</p>` : ''}${partial() ? '<p>일부 화면과 크기를 재지 못했습니다. 재지 못한 범위는 결함 없음으로 판정하지 않습니다.</p>' : ''}<p>${bundleLine}</p></div>${ds.length ? `<a class="btn primary lg" href="#/runs/${esc(id)}" id="rn-toresults">결과 확인${Icon('arrow')}</a>` : `<a class="btn" href="#/new">새 검사</a><a class="btn primary lg" href="/reports/${esc(id)}">최종 보고서${Icon('arrow')}</a>`}</div>`
     }
     function renderStage () {
       const v = viewKey(); const cap = $('#rn-cap'); const shot = $('#rn-shot'); const view = $('#rn-view')
@@ -155,11 +158,30 @@ window.DqaRun = (() => {
       const ref = v.row || here[here.length - 1] || null
       const [vw, vh] = v.size.split('x').map(Number)
       const shots = ((S.full && S.full.shots) || {})[v.side] || {}
-      const src = (ref && ref.shot) || ((((shots[v.screen] || {})[v.size]) || [])[0] || {}).shot || (v.fixing && (v.fixing.widths || [])[0] && (v.fixing.widths[0].clean || v.fixing.widths[0].shot)) || null
-      const sc = Math.min((view.clientWidth - 48) / vw, (view.clientHeight - 40) / vh, 1.4)
+      // 수정이 끝났으면 묶음 검증에서 다시 찍은 고친 화면(fix/comparison.json의 frames)을 보여 준다. 결과 화면과 같은 기록
+      const frames = (!running() && S.full && S.full.fix_comparison && S.full.fix_comparison.frames) || []
+      const sy = ref ? (ref.scroll_y || 0) : 0
+      const frame = frames.find(x => x.screen === v.screen && x.size === v.size && (x.scroll_y || 0) === sy) || frames.find(x => x.screen === v.screen && x.size === v.size)
+      const fixedSrc = frame && frame.after
+      const src = fixedSrc || (ref && ref.shot) || ((((shots[v.screen] || {})[v.size]) || [])[0] || {}).shot || (v.fixing && (v.fixing.widths || [])[0] && (v.fixing.widths[0].clean || v.fixing.widths[0].shot)) || null
+      // 세로형 모바일은 원본을 옆에 나란히 둔다(결과 화면의 3단과 같은 순서: Figma 시안, 이전 코드 또는 수정 전, 지금 화면).
+      // 넓은 데스크톱은 한 장만 크게. 원본 기록이 없는 칸은 만들지 않는다
+      const refs = []
+      if (!R().isWide(v.size)) {
+        const des = (manifest().design || {})[v.screen]
+        if (des && des.png) refs.push({ label: 'Figma 시안' + (des.base && des.base !== v.size ? ` (${sizeLabel(des.base)} 기준)` : ''), src: des.png })
+        if (fixedSrc && frame.before) refs.push({ label: '수정 전', src: frame.before })
+        else if (v.side === 'head') {
+          const b = allRows().filter(r => r.side === 'base' && r.screen === v.screen && r.size === v.size && (r.scroll_step || 1) === step && r.shot).pop()
+          const bs = (b && b.shot) || (((((S.full && S.full.shots) || {}).base || {})[v.screen] || {})[v.size] || [])[0]?.shot
+          if (bs) refs.push({ label: '이전 코드', src: bs })
+        }
+      }
+      const n = refs.length + 1; const gap = 20; const capH = refs.length ? 24 : 0
+      const sc = Math.min((view.clientWidth - 48 - gap * (n - 1)) / (vw * n), (view.clientHeight - 40 - capH) / vh, 1.4)
       const w = Math.round(vw * sc), h = Math.round(vh * sc)
+      const mainLabel = fixedSrc ? '고친 화면' : v.fixing ? '수정 전 화면' : v.side === 'base' ? '이전 코드(측정 중)' : running() ? '지금 화면(측정 중)' : '구현 화면'
       const idx = screens().findIndex(s => s.id === v.screen) + 1
-      cap.innerHTML = `<b>${esc(title(v.screen))}</b><span class="mono">${esc(sizeLabel(v.size))}</span><span>${v.fixing ? '수정 전 화면' : SIDE_NAME[v.side] || ''}</span>${ref && ref.scroll_y ? `<span class="mono">스크롤 ${ref.scroll_y}px</span>` : ''}<span class="r">화면 ${idx || '?'}/${screens().length}</span>`
       const pc = b => b && { l: b.left / vw * 100, t: b.top / vh * 100, w: Math.max(b.width, 2) / vw * 100, h: Math.max(b.height, 2) / vh * 100 }
       // 측정 상자: 지금 재는 요소(따라가기 중일 때만), 수정 중이면 그 결함의 요소
       let box = ''
@@ -170,13 +192,16 @@ window.DqaRun = (() => {
         const d = ds.find(x => x.screen === r.screen && (r.findings || []).some(fd => fd.rule === x.rule) && ((x.fps || []).includes(r.element.fp) || (x.elements || []).some(e => e.path === r.element.path)))
         const k = d ? d.id : r.element.fp; if (seen.has(k)) return ''; seen.add(k)
         if (v.fixing && d && d.id === v.fixing.id) { const q = pc(r.element.box); box = `<div class="mbox fix" style="left:${q.l}%;top:${q.t}%;width:${q.w}%;height:${q.h}%"><span>수정 중</span></div>` }
-        const st = d ? stateOf(d) : 'found'; const b = r.element.box
+        const st = d ? stateOf(d) : 'found'; const b = (frame && d && ((frame.after_targets || {})[d.id] || (frame.before_targets || {})[d.id])) || r.element.box
         // 화면 밖으로 넘친 요소(넘침 결함)도 핀은 캡처 안쪽 가장자리에 둔다
         const px = Math.min(Math.max(b.left + b.width, 0), vw) / vw * 100; const py = Math.min(Math.max(b.top, 0), vh) / vh * 100
         return `<span class="pin2 ${st}" style="left:calc(${px}% - ${px > 97 ? 18 : 6}px);top:calc(${py}% - ${py < 2 ? 0 : 8}px)" title="${esc(d ? ctx.DqaTriage.title(d) : (r.findings[0].text || ''))}">${d ? numberOf(d) : '!'}</span>`
       }).join('')
-      const key = `${src}|${w}x${h}`
-      if (shot.dataset.k !== key) { shot.dataset.k = key; shot.innerHTML = src ? `<div class="s2-img" style="width:${w}px;height:${h}px"><img src="${esc(file(id, src))}" alt="${esc(title(v.screen))} ${esc(sizeLabel(v.size))} 캡처" draggable="false"><div class="ovl" id="rn-ovl"></div></div>` : `<div class="s2-img empty" style="width:${w}px;height:${h}px"><p class="hint">이 화면과 크기의 캡처가 아직 없습니다.</p><div class="ovl" id="rn-ovl"></div></div>` }
+      cap.innerHTML = `<b>${esc(title(v.screen))}</b><span class="mono">${esc(sizeLabel(v.size))}</span>${refs.length ? '' : `<span>${esc(mainLabel)}</span>`}${ref && ref.scroll_y ? `<span class="mono">스크롤 ${ref.scroll_y}px</span>` : ''}<span class="r">화면 ${idx || '?'}/${screens().length}</span>`
+      const key = `${src}|${w}x${h}|${refs.map(r => r.src).join()}`
+      const main = src ? `<div class="s2-img" style="width:${w}px;height:${h}px"><img src="${esc(file(id, src))}" alt="${esc(title(v.screen))} ${esc(sizeLabel(v.size))} ${esc(mainLabel)}" draggable="false"><div class="ovl" id="rn-ovl"></div></div>` : `<div class="s2-img empty" style="width:${w}px;height:${h}px"><p class="hint">이 화면과 크기의 캡처가 아직 없습니다.</p><div class="ovl" id="rn-ovl"></div></div>`
+      const board = (label, inner, cls) => `<figure class="s2-board${cls ? ' ' + cls : ''}"><figcaption>${esc(label)}</figcaption>${inner}</figure>`
+      if (shot.dataset.k !== key) { shot.dataset.k = key; shot.innerHTML = refs.length ? refs.map(r => board(r.label, `<div class="s2-img ref" style="width:${w}px;height:${h}px"><img src="${esc(file(id, r.src))}" alt="${esc(title(v.screen))} ${esc(r.label)}" draggable="false"></div>`)).join('') + board(mainLabel, main, 'cur') : main }
       $('#rn-ovl').innerHTML = box + pins
     }
     function renderStrip () {
@@ -193,7 +218,9 @@ window.DqaRun = (() => {
     function renderSide () {
       const inf = info(); const v = viewKey(); const ds = sorted(); const t = activeTask()
       const r = latest()
-      $('#rn-now').innerHTML = !S.live ? '연결하는 중' : running() ? (t ? `코드 수정 · ${esc(title((defects().find(x => x.id === t.representative) || {}).screen || ''))}` : r ? `${esc(PHASE_NAME[r.phase] ? { measure: '화면 재기', design: 'Figma 비교', interact: '눌러 보기' }[r.phase] : '검사')} · ${esc(title(r.screen))} <span class="mono">${esc(sizeLabel(r.size))}</span>` : esc(inf.message)) : failure() ? '끝나지 않음' : '검사 끝남'
+      const measuring = ['measure', 'design', 'interact'].includes((((S.live && S.live.progress) || {}).phase) || 'measure')
+      const stageNow = STAGES.find(([k]) => (((S.live && S.live.progress) || {}).stages || {})[k]?.status === 'running')
+      $('#rn-now').innerHTML = !S.live ? '연결하는 중' : running() && !t && !measuring && stageNow ? esc(stageNow[1]) : running() ? (t ? `코드 수정 · ${esc(title((defects().find(x => x.id === t.representative) || {}).screen || ''))}` : r ? `${esc(PHASE_NAME[r.phase] ? { measure: '화면 재기', design: 'Figma 비교', interact: '눌러 보기' }[r.phase] : '검사')} · ${esc(title(r.screen))} <span class="mono">${esc(sizeLabel(r.size))}</span>` : esc(inf.message)) : failure() ? '끝나지 않음' : '검사 끝남'
       $('#rn-foundN').textContent = ds.length
       $('#rn-foundT').textContent = S.live && S.live.provisional && running() ? '건 발견(측정 중, 묶기 전)' : '건 발견'
       // 세부 작업: 엔진 단계 그대로. 생략한 단계는 빼고, 수정 실행이 있으면 수정과 묶음 검증을 더한다
@@ -201,7 +228,8 @@ window.DqaRun = (() => {
       const items = STAGES.filter(([k]) => all[k] && all[k].status !== 'skipped').map(([k, label]) => {
         let st = all[k].status; if (!running() && st === 'running') st = 'incomplete'
         const count = k === 'measure' && inf.total ? ` ${inf.done}/${inf.total}` : ''
-        return { st, label: label + count, em: st === 'running' ? all[k].message : st === 'failed' || st === 'incomplete' ? all[k].message : '' }
+        const msg = all[k].message && all[k].message !== k ? all[k].message : ''
+        return { st, label: label + count, em: st === 'running' ? msg : st === 'failed' || st === 'incomplete' ? msg : '' }
       })
       const f = fixRec(); const fp = S.full && S.full.fix_pipeline
       if (f || fp) {

@@ -989,3 +989,9 @@
 .rs .s2-img { overflow: visible; }
 .rs .s2-img img { border-radius: 10px; }
 .rs .run2 { height: calc(100vh - 52px); }
+/* 진행 화면: 세로형 모바일은 원본과 나란히 */
+.rs .s2-shot:has(.s2-board) { display: flex; gap: 20px; align-items: flex-start; }
+.rs .s2-board { margin: 0; display: grid; gap: 6px; }
+.rs .s2-board figcaption { font-size: 12.5px; color: var(--ink-3); font-weight: 600; height: 18px; }
+.rs .s2-board.cur figcaption { color: var(--brand-ink); }
+.rs .s2-img.ref { opacity: .96; }

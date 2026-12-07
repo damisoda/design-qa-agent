@@ -77,7 +77,7 @@ window.DqaResults = (() => {
     $('#rs-top').innerHTML = `<header class="top"><a class="mark" href="#/" aria-label="DQA 처음 화면">${MARK}dqa</a>
       <div class="crumbs" title="${esc(title)}">${Icon((m.sizes || [])[0] && (m.sizes[0][0] || 0) > 1000 ? 'monitor' : 'phone')}<span>${esc(where.replace(/^\/Users\/[^/]+/, '~'))}</span><span aria-hidden="true">/</span><b>${esc(title)}</b></div>
       <ol class="steps" aria-label="검사 단계">${steps}</ol>
-      <div class="actions"><a class="btn ghost" href="/reports/${esc(id)}">최종 보고서</a><a class="btn ghost" href="#/runs/${esc(id)}/inspect">요소 검사 기록</a>${C.D.fix ? `<a class="btn primary" href="#/runs/${esc(id)}/fix">${Icon('check')}변경사항 검토</a>` : ''}</div></header>`
+      <div class="actions"><a class="btn ghost" href="/reports/${esc(id)}">최종 보고서</a><a class="btn ghost" href="#/runs/${esc(id)}/inspect">요소 검사 기록</a>${C.D.fix ? `<a class="btn primary" href="#/runs/${esc(id)}/fix">${Icon('check')}변경사항 검토</a>` : !C.ctx.DqaState.incomplete(m) && (C.D.j.fixable ? C.D.j.fixable.ok : true) && !C.D.j.running && C.D.defects.length ? `<button class="btn primary" type="button" data-fixall="1">${Icon('sparkle')}모두 고치고 검증</button>` : ''}</div></header>`
   }
   // 묶음 회귀검증에서 확인하지 못한 사용자 흐름(검사 환경 탓으로 수정 전부터 실패해 회귀 판정에서 뺀 것).
   // '회귀 실패 없음'과 '모든 흐름을 검증함'을 구분해 보여 준다. 근거는 fix_bundle.journeys(core/defect-status.js)
@@ -413,6 +413,7 @@ window.DqaResults = (() => {
       if (t.closest('[data-unaccept]')) { await ctx.api('/api/unaccept', { run_id: C.id, defect_id: C.st.sel }); return ctx.reload() }
       const cp = t.closest('[data-copy]'); if (cp) return ctx.copy(cp.dataset.copy)
       if (t.closest('[data-copybrief]')) return ctx.copy(byId(C.st.sel).brief || '')
+      const fa = t.closest('[data-fixall]'); if (fa && !fa.disabled) { fa.disabled = true; try { await ctx.api('/api/fix', { run_id: C.id, llm: C.D.m.llm && C.D.m.llm.mode === 'off' ? 'off' : 'auto' }); location.hash = `#/runs/${C.id}/inspect` } catch (err) { ctx.toast(err.message); fa.disabled = false } return }
       const rf = t.closest('[data-refix]'); if (rf && !rf.disabled) { rf.disabled = true; try { await ctx.api('/api/fix', { run_id: C.id, defect: C.st.sel, llm: C.D.m.llm && C.D.m.llm.mode === 'off' ? 'off' : 'auto' }); location.hash = `#/runs/${C.id}/fix` } catch (err) { ctx.toast(err.message); rf.disabled = false } return }
       const cl = t.closest('[data-collapse]'); if (cl) return C.setCollapsed(cl.dataset.collapse, true)
       const ex = t.closest('[data-expand]'); if (ex) return C.setCollapsed(ex.dataset.expand, false)
