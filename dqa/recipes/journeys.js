@@ -235,12 +235,21 @@ function relatedJourneyEvidence (defect, rows) {
   return [...evidence.values()].slice(0, 8)
 }
 
-function journeyRegressions (before = [], after = [], final = false) {
+// 검사 서버 포트는 빌드마다 바뀌므로 출처를 떼고 경로로 비교한다
+const envCalls = r => [...(r.blocked || []), ...(r.unserved || [])].map(u => u.replace(/^[a-z]+:\/\/[^/]+/, ''))
+function environmentSame (b, a) {
+  if (b.ok || !b.failed_step || a.failed_step !== b.failed_step) return false
+  const was = envCalls(b)
+  return was.length > 0 && envCalls(a).some(u => was.includes(u))
+}
+function journeyRegressions (before = [], after = [], final = false, environment = []) {
   const errors = []
   const key = j => `${j.screen}|${j.id}|${j.size}`
   for (const b of before) {
     const a = after.find(x => key(x) === key(b))
     if (!a) { errors.push(key(b) + ' 사용자 흐름 검사 누락'); continue }
+    // 최종 검증에서도 검사 환경 탓으로 수정 전부터 같은 단계에서 실패한 흐름(막혔거나 응답 못 받은 데이터 요청)은 빼고 따로 남긴다
+    if (!a.ok && final && environmentSame(b, a)) { environment.push(key(a)); continue }
     if (!a.ok && (final || b.ok || !a.failed_step || !b.failed_step || a.failed_step < b.failed_step)) errors.push(a.error || key(a) + ' 사용자 흐름 실패')
   }
   for (const a of after) if (!a.ok && !before.some(b => key(b) === key(a))) errors.push(a.error || key(a) + ' 새 사용자 흐름 실패')
