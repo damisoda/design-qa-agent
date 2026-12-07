@@ -46,3 +46,29 @@ test('측정 실패와 재검증 범위 누락은 측정 안 됨이고, 의도 �
   const view = annotate([d('a')], { fix: { combined: good, items: [{ defect_id: 'a', verified: 1, attempts: edit }] }, isAccepted: () => true })
   assert.equal(view.defects[0].status, 'verified'); assert.equal(view.defects[0].accepted, true); assert.equal(view.bundle.verified, true)
 })
+
+test('묶음 회귀검증에서 검사 환경 탓으로 뺀 사용자 흐름을 따로 돌려준다', () => {
+  const { bundleOf, journeyCoverage } = require('../core/defect-status')
+  const combined = {
+    journeys: [
+      { screen: 'shop/cart', id: 'checkout', size: '390x844', ok: true },
+      { screen: 'shop/search', id: 'search-address', size: '390x844', ok: false, failed_step: 4, unserved: ['http://127.0.0.1:5173/api/geo?q=1'] }
+    ],
+    environment_journeys: ['shop/search|search-address|390x844']
+  }
+  const j = journeyCoverage(combined)
+  assert.equal(j.total, 2)
+  assert.equal(j.passed, 1)
+  assert.deepEqual(j.environment, [{ key: 'shop/search|search-address|390x844', screen: 'shop/search', id: 'search-address', size: '390x844', step: 4, calls: ['/api/geo?q=1'] }])
+  assert.equal(journeyCoverage({}), null)
+  // 검증 통과 여부와 관계없이 흐름 범위를 함께 준다
+  assert.ok(bundleOf({ combined: { ...combined, ok: false } }).journeys.environment.length === 1)
+})
+
+test('다른 결함의 검증된 수정이 함께 없앤 결함은 수정 검증됨이고 이유를 남긴다', () => {
+  const fix = { items: [{ defect_id: 'home-A2', target_ids: ['home-A2'], verified: 0, attempts: [{ edits: [{ file: 'shared.css' }], fixed: ['home-A2', 'cart-A2'] }], trail: [] }] }
+  const s = statusOf(d('cart-A2', 'cart'), { fix })
+  assert.equal(s.status, 'verified')
+  assert.match(s.reason, /home-A2/)
+  assert.equal(statusOf(d('search-A2', 'search'), { fix }).status, 'open')
+})

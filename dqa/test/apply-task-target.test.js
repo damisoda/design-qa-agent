@@ -20,3 +20,13 @@ test('검증된 수정이 없거나 어느 작업에도 없는 결함은 예전�
   assert.throws(() => pick(fx, 'cbh-auth-A2-aaa'), /검증된 수정이 없다/)
   assert.throws(() => pick(fx, 'cbh-none-A2-zzz'), /검증된 수정이 없다/)
 })
+
+// 공통 코드 수정이 다른 화면의 결함 작업을 '함께 해결'로 건너뛰면 그 결함에는 기록이 없다. 수정 기록의 fixed(다시 잰 결과)로 찾는다
+test('검증된 수정이 다시 재어 함께 없앤 다른 화면의 결함도 그 수정을 고른다', () => {
+  const shared = { ...attempt, fixed: ['shop-home-A2-1', 'shop-cart-A2-2'] }
+  const fx2 = { items: [{ defect_id: 'shop-home-A2-1', target_ids: ['shop-home-A2-1'], verified: 0, attempts: [shared] }] }
+  const sel = pick(fx2, 'shop-cart-A2-2')
+  assert.deepEqual(sel.edits, attempt.edits)
+  assert.match(sel.label, /shop-home-A2-1의 수정을 다시 재어 함께 사라짐/)
+  assert.throws(() => pick(fx2, 'shop-search-A2-3'), /검증된 수정이 없다/)
+})

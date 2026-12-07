@@ -36,7 +36,7 @@ window.DqaResults = (() => {
   const esc = (s) => C.ctx.esc(s)
   const byId = (id) => C.D.defects.find(d => d.id === id)
   const scr = (id) => C.D.screens.find(s => s.id === id) || { id, title: id }
-  const fixItem = (d) => ((C.D.fix && C.D.fix.items) || []).find(x => x.defect_id === d.id || (x.target_ids || []).includes(d.id))
+  const fixItem = (d) => { const items = (C.D.fix && C.D.fix.items) || []; return items.find(x => x.defect_id === d.id || (x.target_ids || []).includes(d.id)) || items.find(x => x.verified != null && (((x.attempts || [])[x.verified] || {}).fixed || []).includes(d.id)) }
   const widthAt = (d, size) => (d.widths || []).find(w => `${w.w}x${w.h}` === size)
 
   // 수정 뒤 값: 묶음 적용 뒤 다시 잰 목록(fixes.json combined.after)에 남아 있으면 그 값, 없으면 사라진 것
@@ -79,13 +79,26 @@ window.DqaResults = (() => {
       <ol class="steps" aria-label="검사 단계">${steps}</ol>
       <div class="actions"><a class="btn ghost" href="/reports/${esc(id)}">최종 보고서</a><a class="btn ghost" href="#/runs/${esc(id)}/inspect">요소 검사 기록</a>${C.D.fix ? `<a class="btn primary" href="#/runs/${esc(id)}/fix">${Icon('check')}변경사항 검토</a>` : ''}</div></header>`
   }
+  // 묶음 회귀검증에서 확인하지 못한 사용자 흐름(검사 환경 탓으로 수정 전부터 실패해 회귀 판정에서 뺀 것).
+  // '회귀 실패 없음'과 '모든 흐름을 검증함'을 구분해 보여 준다. 근거는 fix_bundle.journeys(core/defect-status.js)
+  function journeyNote (B, esc, scrTitle) {
+    const J = B && B.journeys; if (!J || !J.environment.length) return null
+    const items = J.environment.map(e => `${scrTitle(e.screen)}, ${e.id}, ${sizeLabel(e.size)}${e.step != null ? `, ${e.step}단계` : ''}${e.calls.length ? `, 응답 없는 요청 ${e.calls.join(' ')}` : ''}`)
+    return {
+      title: B.verified ? '회귀 실패 없음, 사용자 흐름 일부 확인 못 함' : '사용자 흐름 일부 확인 못 함',
+      short: `사용자 흐름 ${J.total}개 중 ${J.passed}개 통과, ${J.environment.length}개는 검사 환경 탓에 확인 못 함`,
+      text: `아래 흐름은 수정 전부터 같은 단계에서 실패해 회귀 판정에서 뺐습니다. 수정 때문에 깨지지 않았다는 뜻일 뿐, 정상 동작을 확인한 것은 아닙니다. 데이터 요청 대역을 넣거나 실제 환경에서 다시 확인해야 합니다.`,
+      list: items.map(esc)
+    }
+  }
   function renderSum () {
     const Cn = C.D.counts, B = C.D.bundle, m = C.D.m
+    const JN = C.D.fix ? journeyNote(B, esc, id => scr(id).title) : null
     const btn = (k, cls, n, label, sub, ic) => `<button class="cnt ${cls}" data-tab="${k}" aria-pressed="${C.st.tab === k}" aria-label="${label} ${n}건, 목록에서 보기"><b>${n}</b><span>${Icon(ic)}${label}</span><em>${sub}</em></button>`
     const fails = (m.failures || []).length
     const combos = C.D.screens.length * C.D.sizes.length
     const bundle = !C.D.fix ? `<div class="info"><b>${Icon('layers')}수정하지 않은 검사</b><span>코드 수정과 다시 재기를 하지 않았습니다</span><span>${C.D.j.fixable && !C.D.j.fixable.ok ? esc(C.D.j.fixable.reason || '') : '결과에서 수정을 시작할 수 있습니다'}</span></div>`
-      : B.verified ? `<div class="info pass"><b>${Icon('shield')}함께 적용 회귀 검증 통과</b><span>검증된 수정 ${C.D.fix.combined.fixed_count || 0}건을 함께 적용한 사본을 다시 봄</span><span>새로 생긴 결함 ${(C.D.fix.combined.regress || []).length}건</span></div>`
+      : B.verified ? `<div class="info pass${JN ? ' partial' : ''}"><b>${Icon(JN ? 'dash' : 'shield')}${JN ? esc(JN.title) : '함께 적용 회귀 검증 통과'}</b><span>검증된 수정 ${C.D.fix.combined.fixed_count || 0}건을 함께 적용한 사본을 다시 봄</span><span>새로 생긴 결함 ${(C.D.fix.combined.regress || []).length}건${JN ? `, ${esc(JN.short)}` : ''}</span></div>`
         : `<div class="info unfin"><b>${Icon('dash')}함께 적용 회귀 검증 끝나지 않음</b><span title="${esc(B.reason || '')}">${esc(B.reason || '묶음 결과가 없습니다')}</span><span>묶음 전체 적용은 할 수 없음</span></div>`
     const started = m.started_at ? new Date(m.started_at).toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''
     const total = m.pipeline && m.pipeline.total_sec != null ? m.pipeline.total_sec : m.total_sec
@@ -96,7 +109,9 @@ window.DqaResults = (() => {
       ${btn('unmeasured', 'unmeasured', Cn.unmeasured, '측정 안 됨', '통과로 세지 않음', 'dash')}</div>
       <div class="info"><b>${Icon('target')}측정 범위</b><span>화면 ${C.D.screens.length}개 × 크기 ${C.D.sizes.length}개 = ${combos}조합${fails ? `, 측정 실패 ${fails}건` : ''}</span><span>${C.ctx.DqaState.incomplete(m) ? '일부 미측정, 결함 없음을 확정하지 않음' : '모든 조합 측정 완료'}</span></div>
       ${bundle}<div class="fill"></div>
-      <div class="info" style="border-right:0"><b>${Icon('run')}${esc(started)}</b><span>${total != null ? esc(C.ctx.dur(total)) + ', ' : ''}${esc(model)}</span></div>`
+      <div class="info" style="border-right:0"><b>${Icon('run')}${esc(started)}</b><span>${total != null ? esc(C.ctx.dur(total)) + ', ' : ''}${esc(model)}</span></div>
+      ${JN ? `<div class="envnote" role="note"><b>${esc(JN.short)}.</b> ${esc(JN.text)}<ul>${JN.list.map(x => `<li>${x}</li>`).join('')}</ul></div>` : ''}`
+    $('#rs-sum').classList.toggle('hasenv', !!JN)
   }
   function renderTabs () {
     $('#qtabs').innerHTML = Object.entries(TAB).map(([k, [l, f]]) => `<button role="tab" class="${k}" data-tab="${k}" aria-selected="${C.st.tab === k}">${l}<span class="n">${C.D.defects.filter(f).length}</span></button>`).join('')
@@ -125,6 +140,7 @@ window.DqaResults = (() => {
     $('#tabs').innerHTML = C.D.screens.map(s => `<button role="tab" data-s="${esc(s.id)}" aria-selected="${C.st.screen === s.id}">${esc(s.title)}<span class="n">${cnt(s.id)}</span></button>`).join('')
     requestAnimationFrame(() => { const t = $('#tabs [aria-selected="true"]'); if (t) { const bar = $('#tabs'); const br = bar.getBoundingClientRect(), tr = t.getBoundingClientRect(); if (tr.left < br.left || tr.right > br.right) bar.scrollLeft += tr.left - br.left - 8 } })
     $('#sizes').innerHTML = C.D.sizes.map(z => `<button data-z="${esc(z)}" aria-pressed="${C.st.size === z}" class="mono">${esc(sizeLabel(z))}</button>`).join('')
+    syncView()
     $('#views').innerHTML = [['three', 'columns', '3단'], ['onion', 'onion', '겹쳐 보기'], ['wipe', 'split', '슬라이더']].map(([k, ic, l]) => `<button data-v="${k}" aria-pressed="${C.st.view === k}">${Icon(ic)}${l}</button>`).join('')
     $('#pins').innerHTML = [['focus', 'target', '흐리게'], ['hide', 'eyeoff', '숨기기'], ['all', 'eye', '모두']].map(([k, ic, l]) => `<button data-p="${k}" aria-pressed="${C.st.pins === k}" title="선택하지 않은 핀을 ${l === '모두' ? '모두 보이기' : l}">${Icon(ic)}${l}</button>`).join('')
     $('#zoom').innerHTML = Icon('zoom') + '확대'; $('#zoom').setAttribute('aria-pressed', C.st.zoom)
@@ -132,6 +148,18 @@ window.DqaResults = (() => {
 
   // 무대: 실제 캡처. 상자는 측정 좌표(뷰포트 CSS px)를 백분율로 바꿔 얹는다
   function img (src, alt) { return src ? `<img src="${esc(C.ctx.file(C.id, src))}" alt="${esc(alt)}" draggable="false">` : '' }
+  // 기본 비교 방식: 세로형(모바일) 화면은 3단, 넓은 화면(데스크톱 웹)은 슬라이더. 슬라이더로 비교할 두 캡처가 없으면 3단.
+  // 사용자가 직접 고른 방식(viewByUser)은 화면과 크기를 바꿔도 그대로 둔다
+  const isWide = size => { const [w, h] = String(size || '').split('x').map(Number); return !!w && (w >= 1024 || (h > 0 && w / h >= 1.2)) }
+  function autoView (screen, size) {
+    if (!isWide(size)) return 'three'
+    const F = frameFor(screen, size)
+    return (F.after && (F.before || F.figma)) || (F.figma && F.before) ? 'wipe' : 'three'
+  }
+  const VIEWKEY = id => 'dqa:view:' + id
+  function savedView (id) { try { const v = localStorage.getItem(VIEWKEY(id)); return ['three', 'onion', 'wipe'].includes(v) ? v : null } catch (e) { return null } }
+  function chooseView (v) { C.st.view = v; C.st.viewByUser = true; try { localStorage.setItem(VIEWKEY(C.id), v) } catch (e) {} }
+  function syncView () { if (!C.st.viewByUser) C.st.view = autoView(C.st.screen, C.st.size) }
   function renderStage () {
     const cv = $('#canvas'); if (!cv) return
     const W = Math.max(320, cv.clientWidth - 20 - 36); const H = Math.max(320, cv.clientHeight - 58 - 36 - 34)
@@ -155,17 +183,17 @@ window.DqaResults = (() => {
         ${base ? `<div class="shot${C.st.zoom ? ' zoomed' : ''}" data-b="${C.st.onionBase === 'after' && F.after ? 'after' : 'before'}" style="width:${bw}px;height:${bh}px"><div class="pan" style="width:${bw * z}px;height:${bh * z}px"><div class="onion-wrap">${img(base, '구현 화면')}${F.figma ? `<div class="figlayer" style="opacity:${C.st.onion / 100}">${img(F.figma, 'Figma 시안')}</div>` : ''}</div><div class="ov"></div></div></div>` : shot('before', null)}
         ${F.figma ? '' : '<p class="zoomnote">연결한 Figma 시안이 없어 겹칠 수 없습니다.</p>'}</div>`
     } else {
-      const pairs = { ba: ['before', 'after'], fa: ['figma', 'after'] }
-      const ok = { ba: !!(F.before && F.after), fa: !!(F.figma && F.after) }
-      if (!ok[C.st.pair]) C.st.pair = ok.ba ? 'ba' : 'fa'
+      const pairs = { ba: ['before', 'after'], fa: ['figma', 'after'], fb: ['figma', 'before'] }
+      const ok = { ba: !!(F.before && F.after), fa: !!(F.figma && F.after), fb: !!(F.figma && F.before) }
+      if (!ok[C.st.pair] || (F.after && C.st.pair === 'fb')) C.st.pair = ok.ba ? 'ba' : ok.fa ? 'fa' : 'fb'
       const [A, B] = pairs[C.st.pair]
       const LBL = { before: '수정 전', after: '수정 후', figma: 'Figma' }
       const src = { before: F.before, after: F.after, figma: F.figma }
-      html = `<div class="board" style="width:${bw}px"><div class="onionctl"><b>손잡이로 비교</b><span class="seg" role="group" aria-label="비교할 두 화면"><button aria-pressed="${C.st.pair === 'ba'}" data-pair="ba" ${ok.ba ? '' : 'disabled'}>수정 전과 수정 후</button><button aria-pressed="${C.st.pair === 'fa'}" data-pair="fa" ${ok.fa ? '' : 'disabled'}>Figma와 수정 후</button></span><span class="zoomnote">왼쪽 ${LBL[A]}, 오른쪽 ${LBL[B]}</span></div>
+      html = `<div class="board" style="width:${bw}px"><div class="onionctl"><b>손잡이로 비교</b><span class="seg" role="group" aria-label="비교할 두 화면"><button aria-pressed="${C.st.pair === 'ba'}" data-pair="ba" ${ok.ba ? '' : 'disabled'}>수정 전과 수정 후</button><button aria-pressed="${C.st.pair === 'fa'}" data-pair="fa" ${ok.fa ? '' : 'disabled'}>Figma와 수정 후</button>${!F.after && ok.fb ? `<button aria-pressed="${C.st.pair === 'fb'}" data-pair="fb">Figma와 수정 전</button>` : ''}</span><span class="zoomnote">왼쪽 ${LBL[A]}, 오른쪽 ${LBL[B]}</span></div>
         ${ok[C.st.pair] ? `<div class="shot wipe${C.st.zoom ? ' zoomed' : ''}" data-b="${B}" style="width:${bw}px;height:${bh}px;--x:${C.st.x}%"><div class="pan" style="width:${bw * z}px;height:${bh * z}px">
           <div class="lb">${img(src[B], LBL[B])}</div><div class="la">${img(src[A], LBL[A])}</div><div class="ov"></div></div>
           <span class="side-l">${LBL[A]}</span><span class="side-r">${LBL[B]}</span>
-          <div class="grip"><button type="button" role="slider" aria-label="비교 손잡이 위치" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(C.st.x)}" aria-valuetext="왼쪽 ${LBL[A]} ${Math.round(C.st.x)}%" id="grip">${Icon('split')}</button></div></div>` : `<div class="shot" style="width:${bw}px;height:${bh}px"><div class="noshot">수정 후 캡처가 없어 손잡이로 비교할 수 없습니다. 3단 보기에서 수정 전 화면을 확인하세요.</div></div>`}</div>`
+          <div class="grip"><button type="button" role="slider" aria-label="비교 손잡이 위치" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(C.st.x)}" aria-valuetext="왼쪽 ${LBL[A]} ${Math.round(C.st.x)}%" id="grip">${Icon('split')}</button></div></div>` : `<div class="shot" style="width:${bw}px;height:${bh}px"><div class="noshot">비교할 두 캡처(수정 후 또는 Figma 시안)가 없어 손잡이로 비교할 수 없습니다. 3단 보기에서 수정 전 화면을 확인하세요.</div></div>`}</div>`
     }
     $('#boards').innerHTML = html
     drawOverlays(F, vw, vh)
@@ -301,7 +329,7 @@ window.DqaResults = (() => {
     const D = model(j, acc, ctx)
     const first = D.defects.filter(TAB.action[1]).sort((a, b) => RANK[a.verdict] - RANK[b.verdict] || a.n - b.n)[0] || D.defects[0]
     const prev = ST[id]
-    const st = ST[id] = prev && byIdIn(D, prev.sel) ? prev : { tab: D.defects.some(TAB.action[1]) ? 'action' : 'all', q: '', sel: first.id, screen: first.screen, size: first.sizes[0] || D.sizes[0], view: 'three', pins: 'focus', zoom: false, onion: 55, onionBase: 'before', pair: 'ba', x: 50, open: {} }
+    const st = ST[id] = prev && byIdIn(D, prev.sel) ? prev : { tab: D.defects.some(TAB.action[1]) ? 'action' : 'all', q: '', sel: first.id, screen: first.screen, size: first.sizes[0] || D.sizes[0], view: savedView(id), viewByUser: !!savedView(id), pins: 'focus', zoom: false, onion: 55, onionBase: 'before', pair: 'ba', x: 50, open: {} }
     C = { root, id, D, st, ctx }
     root.innerHTML = `<div class="rs"><div class="app"><a class="skip" href="#stage">화면 비교로 건너뛰기</a><div id="rs-top"></div><section class="sumbar" id="rs-sum" aria-label="검사 전체 요약"></section>
       <div class="work" id="work">
@@ -374,7 +402,7 @@ window.DqaResults = (() => {
       const row = t.closest('.qrow, .ov .p'); if (row) return select(row.dataset.id, { scroll: !!t.closest('.ov') })
       const s = t.closest('[data-s]'); if (s && s.closest('#tabs')) { C.st.screen = s.dataset.s; const f = visible().find(d => d.screen === C.st.screen) || C.D.defects.find(d => d.screen === C.st.screen); if (f) return select(f.id, { scroll: true }); renderBar(); renderStage(); return }
       const z = t.closest('[data-z]'); if (z) { C.st.size = z.dataset.z; renderBar(); renderStage(); renderInspect(); return }
-      const v = t.closest('[data-v]'); if (v) { C.st.view = v.dataset.v; renderBar(); renderStage(); return }
+      const v = t.closest('[data-v]'); if (v) { chooseView(v.dataset.v); renderBar(); renderStage(); return }
       const p = t.closest('[data-p]'); if (p) { C.st.pins = p.dataset.p; renderBar(); renderStage(); return }
       if (t.closest('#zoom')) { C.st.zoom = !C.st.zoom; renderBar(); renderStage(); return }
       const ob = t.closest('[data-ob]'); if (ob && !ob.disabled) { C.st.onionBase = ob.dataset.ob; renderStage(); return }
@@ -405,7 +433,7 @@ window.DqaResults = (() => {
       if (!document.getElementById('lightbox').hidden) return
       const k = e.key.toLowerCase()
       if (k === 'j') step(1); if (k === 'k') step(-1)
-      if (k === '1' || k === '2' || k === '3') { C.st.view = ['three', 'onion', 'wipe'][Number(k) - 1]; renderBar(); renderStage() }
+      if (k === '1' || k === '2' || k === '3') { chooseView(['three', 'onion', 'wipe'][Number(k) - 1]); renderBar(); renderStage() }
       if (k === 'z') { C.st.zoom = !C.st.zoom; renderBar(); renderStage() }
       if (k === 'i' && !byId(C.st.sel).accepted) acceptCur()
     }
@@ -415,5 +443,5 @@ window.DqaResults = (() => {
     const note = prompt('의도한 차이로 표시하는 이유(예: 의도된 디자인, 오탐). 다음 검사부터 이 결함은 접힙니다.', '의도된 디자인'); if (note === null) return
     await C.ctx.api('/api/accept', { run_id: C.id, defect_id: C.st.sel, note }); C.ctx.toast('의도한 차이로 표시했습니다'); C.ctx.reload()
   }
-  return { mount, fmt, model, MARK, STEPS, VI }
+  return { mount, fmt, model, MARK, STEPS, VI, journeyNote, sizeLabel, isWide }
 })()

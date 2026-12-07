@@ -77,6 +77,8 @@ function comparison (before, after, manifest, verdict) {
   return { version: 1, created_at: new Date().toISOString(), verified: verdict.ok === true,
     before_count: before.filter(ignore).length, after_count: remeasured ? after.filter(ignore).length : null,
     fixed: verdict.fixed || [], regress: verdict.regress || [], coverage_errors: verdict.coverage_errors || [],
+    // 검사 환경 탓으로 수정 전부터 실패해 회귀 판정에서 뺀 사용자 흐름. 회귀 없음과 '모든 흐름 검증'을 구분하려고 남긴다
+    environment_journeys: verdict.environment_journeys || [],
     remaining: (remeasured ? after : before).filter(ignore).map(d => ({ id: d.id, rule: d.rule, labels: d.labels })),
     frames, design_frames: designFrames, journeys: after.journeys || [], before_journeys: before.journeys || [], interactions: after.interactions || [], before_interactions: before.interactions || [], designs: after.designs || {},
     note: '표시된 화면·크기·버튼의 재검증 결과입니다. 다른 화면 및 실기기 검증을 뜻하지 않습니다.' }

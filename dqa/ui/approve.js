@@ -27,7 +27,9 @@ window.DqaApprove = (() => {
     const local = !!m.local, repo = m.targets && m.targets.head && m.targets.head.kind === 'repo'
     const vd = v => `<span class="vd ${v}">${Icon(R.VI[v])}${VL[v]}</span>`
     // 여러 화면을 묶은 작업은 수정을 대표 결함(defect_id)에만 기록한다. 묶인 화면의 결함은 target_ids로 그 수정을 찾는다
-    const itemOf = d => (f.items || []).find(x => x.defect_id === d.id) || (f.items || []).find(x => (x.target_ids || []).includes(d.id) && x.verified != null) || null
+    const vfixed = (x, id) => x.verified != null && (((x.attempts || [])[x.verified] || {}).fixed || []).includes(id)
+    // 공통 코드를 고친 수정이 다시 재어 함께 없앤 다른 화면의 결함은 그 수정의 attempts[verified].fixed로 찾는다(core/defect-status.js itemOf와 같은 규칙)
+    const itemOf = d => (f.items || []).find(x => x.defect_id === d.id) || (f.items || []).find(x => (x.target_ids || []).includes(d.id) && x.verified != null) || (f.items || []).find(x => vfixed(x, d.id)) || null
     const bundle = D.defects.filter(d => d.verdict === 'verified' || d.verdict === 'combined')
     const single = D.defects.filter(d => d.verdict === 'verified')
     const patchByFile = splitPatch(j.fix_patch)
@@ -50,10 +52,38 @@ window.DqaApprove = (() => {
       return `<span class="vals"><s>${esc(R.fmt(w.metric, w.px))}</s> → <b>${after}</b></span>`
     }
     const action = d => { const it = itemOf(d); const a = it && it.verified != null && it.attempts ? it.attempts[it.verified] : null; const e = a && a.edits && a.edits[0]; return e ? `${e.file}${e.line ? ':' + e.line : ''}` : '' }
-    const row = (d, input) => `<li class="fix">${input}${crop(d)}<span style="min-width:0"><span class="t">${esc(d.title)}</span><span class="m">#${d.n} ${esc(d.rule)}${action(d) ? ', ' + esc(action(d)) : ''}</span></span>${d.verdict === 'verified' || d.verdict === 'combined' ? vals(d) : vd(d.verdict)}</li>`
+    const row = (d, input) => `<li class="fix">${input}${crop(d)}<span style="min-width:0"><span class="t">${esc(d.title)}</span><span class="m">#${d.n} ${esc(d.rule)}${action(d) ? ', ' + esc(action(d)) : ''}${input.includes('name="one"') && sharedTag(d) ? `, <b class="sharedtag">${esc(sharedTag(d))}</b>` : ''}</span></span>${d.verdict === 'verified' || d.verdict === 'combined' ? vals(d) : vd(d.verdict)}</li>`
     const diffLines = lines => `<div class="diff">${lines.map(l => `<div class="${l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : ''}">${esc(l)}</div>`).join('')}</div>`
     const diffOf = (key, lines) => `<details class="more" data-d="${esc(key)}"${st.open[key] ? ' open' : ''}><summary>${Icon('chevron')}이 파일에서 바뀌는 코드</summary><div>${lines && lines.length ? diffLines(lines) : '<p class="hint">바뀌는 코드를 찾지 못했습니다.</p>'}</div></details>`
     const filesOf = list => [...new Set(list.map(action).filter(Boolean).map(s => s.replace(/:\d+$/, '')))]
+    const scrTitle = sid => (D.screens.find(x => x.id === sid) || { title: sid }).title
+    const nSizes = (m.sizes || []).length, nScreens = (m.recipes || []).length
+    // 하나만 적용의 실제 영향 범위. 고른 결함 수와 다르다: 공통 코드를 고친 수정은 다른 화면의 결함까지 함께 바꾼다.
+    // 근거는 그 수정만 넣은 사본을 등록 화면 전체에서 다시 잰 기록(attempts[verified]의 fixed, regress, edits, journeys)
+    function impactOf (d) {
+      const it = itemOf(d); const a = it && it.verified != null && it.attempts ? it.attempts[it.verified] : null
+      if (!a) return null
+      const files = new Map()
+      for (const e of a.edits || []) files.set(e.file, (files.get(e.file) || 0) + 1)
+      const fixed = [...new Set([d.id, ...(a.fixed || [])])].map(fid => D.defects.find(x => x.id === fid) || { id: fid, title: fid, screen: null, missing: true })
+      const screens = [...new Set([...fixed.map(x => x.screen).filter(Boolean), ...(it.affected_screens || [])])]
+      const beforeJ = (D.cmp && D.cmp.before_journeys) || []
+      const jk = r => `${r.screen}|${r.id}|${r.size}`
+      const unchecked = (a.journeys || []).filter(r => !r.ok && beforeJ.some(b => !b.ok && jk(b) === jk(r)))
+      return { it, a, files: [...files], fixed, others: fixed.filter(x => x.id !== d.id), screens, regress: (a.regress || []).length, unchecked, shared: fixed.length > 1 || screens.length > 1 || it.defect_id !== d.id }
+    }
+    const sharedTag = d => { const x = impactOf(d); return x && x.shared ? `화면 ${x.screens.length}곳 공통 수정` : '' }
+    function impactHtml (d, x) {
+      if (!x) return '<p class="hint">이 결함의 수정 기록을 찾지 못했습니다.</p>'
+      const warn = x.shared ? `<div class="impact-warn" role="note">${Icon('layers')}<p><b>고른 결함은 1건이지만, 이 수정을 적용하면 화면 ${x.screens.length}곳의 결함 ${x.fixed.length}건이 함께 바뀝니다.</b> 여러 화면이 함께 쓰는 코드를 고치기 때문입니다.</p></div>` : ''
+      return `<section class="impact" aria-labelledby="imp-h"><h3 id="imp-h">이 수정을 적용하면 바뀌는 범위</h3>${warn}
+        <dl class="impact-grid">
+          <div><dt>바뀌는 파일 ${x.files.length}개</dt><dd><ul>${x.files.map(([fl, n]) => `<li><span class="mono">${esc(fl)}</span> <span class="m">${n}곳 수정</span></li>`).join('')}</ul></dd></div>
+          <div><dt>함께 사라지는 결함 ${x.fixed.length}건</dt><dd><ul>${x.fixed.map(y => `<li>${y.missing ? esc(y.id) : `#${y.n} ${esc(y.title)}`}${y.screen ? ` <span class="m">${esc(scrTitle(y.screen))}</span>` : ''}${y.id === d.id ? ' <span class="m">(고른 결함)</span>' : ''}</li>`).join('')}</ul></dd></div>
+          <div><dt>영향받는 화면 ${x.screens.length}곳</dt><dd><ul>${x.screens.map(sid => `<li>${esc(scrTitle(sid))}</li>`).join('')}</ul></dd></div>
+          <div><dt>다시 잰 범위</dt><dd>이 수정만 넣은 사본으로 등록 화면 ${nScreens}곳, 크기 ${nSizes}개를 다시 재었습니다. 새로 생긴 결함 ${x.regress}건.${x.unchecked.length ? ` 수정 전부터 실패하던 사용자 흐름 ${x.unchecked.length}개(${x.unchecked.slice(0, 3).map(r => esc(`${r.id} ${R.sizeLabel(r.size)}`)).join(', ')})는 이 검증으로 확인하지 못했습니다.` : ''}</dd></div>
+        </dl></section>`
+    }
 
     function top () {
       const steps = R.STEPS.map((label, i) => { const n = i + 1; const inner = `<span class="sn">${n < 5 ? Icon('check') : n}</span>${label}`; return n === 5 ? `<li class="now" aria-current="step">${inner}</li>` : n === 4 ? `<li class="done"><a href="#/runs/${esc(id)}">${inner}</a></li>` : n === 3 ? `<li class="done"><a href="#/runs/${esc(id)}/inspect">${inner}</a></li>` : `<li class="done">${inner}</li>` }).join('<li class="sep" aria-hidden="true"></li>')
@@ -78,26 +108,30 @@ window.DqaApprove = (() => {
 
     function render () {
       const applied = j.apply && !j.apply.undone
-      let chosen = [], ftxt = '', fsub = '', listHtml = ''
+      let chosen = [], ftxt = '', fsub = '', listHtml = '', impact = null
       if (st.mode === 'bundle') {
         chosen = MODES.bundle.off ? [] : bundle
         ftxt = `묶음에 든 수정 ${bundle.length}건, 파일 ${bundleFiles.length}개`; fsub = '하나씩 빼면 다시 검증해야 합니다'
         listHtml = `<ul class="files">${bundleFiles.map(fl => { const l = bundle.filter(d => action(d).replace(/:\d+$/, '') === fl); return `<li><div class="fhead nochk"><span class="fname">${esc(fl)}</span><span class="n">${l.length}건</span></div><ul class="fixes">${l.map(d => row(d, '<span></span>')).join('')}</ul>${diffOf('b:' + fl, patchByFile[fl])}</li>` }).join('')}</ul>${bundle.some(d => !bundleFiles.includes(action(d).replace(/:\d+$/, ''))) ? `<ul class="fixes flat">${bundle.filter(d => !bundleFiles.includes(action(d).replace(/:\d+$/, ''))).map(d => row(d, '<span></span>')).join('')}</ul>` : ''}`
       } else if (st.mode === 'single') {
         const d = single.find(x => x.id === st.one); chosen = d ? [d] : []
+        impact = d ? impactOf(d) : null
         ftxt = `개별 검증된 수정 ${single.length}건 중 하나`; fsub = '함께 적용으로만 해결된 것은 고를 수 없습니다'
-        listHtml = `<ul class="fixes flat" role="radiogroup" aria-label="적용할 수정 하나">${single.map(x => row(x, `<input type="radio" name="one" value="${esc(x.id)}" ${x.id === st.one ? 'checked' : ''} aria-label="${esc(x.title)}">`)).join('')}</ul>${d ? `<div class="files" id="onediff">${diffOf('s:' + d.id, null)}</div>` : ''}`
+        listHtml = `<ul class="fixes flat" role="radiogroup" aria-label="적용할 수정 하나">${single.map(x => row(x, `<input type="radio" name="one" value="${esc(x.id)}" ${x.id === st.one ? 'checked' : ''} aria-label="${esc(x.title)}">`)).join('')}</ul>${d ? impactHtml(d, impact) + `<div class="files" id="onediff">${diffOf('s:' + d.id, null)}</div>` : ''}`
       } else {
         ftxt = '다시 고칠 결함 고르기'; fsub = '지금은 고를 수 없습니다'
         listHtml = `<p class="refix-note">${esc(MODES.refix.s)}</p>`
       }
-      const na = D.defects.filter(d => !chosen.includes(d)).sort((a, b) => RK[a.verdict] - RK[b.verdict] || a.n - b.n)
+      const alsoIds = new Set(impact ? impact.others.map(x => x.id) : [])
+      const na = D.defects.filter(d => !chosen.includes(d) && !alsoIds.has(d.id)).sort((a, b) => RK[a.verdict] - RK[b.verdict] || a.n - b.n)
       const why = d => d.accepted ? '의도한 차이로 표시함' : d.verdict === 'open' ? (d.status_reason || '수정안을 만들지 않음') : d.verdict === 'unmeasured' ? '재지 못해 판정하지 않음' : d.verdict === 'failed' ? '다시 잰 값이 기준 미달' : d.verdict === 'combined' ? '함께 적용으로만 해결, 따로 적용 불가' : '이번에 고르지 않음'
+      const JN = R.journeyNote(B, esc, scrTitle)
+      const envBox = JN ? `<div class="proofbox partial">${Icon('dash')}<div><b>${esc(JN.short)}</b><span>${esc(JN.text)}</span><ul class="envlist">${JN.list.map(x => `<li>${x}</li>`).join('')}</ul></div></div>` : ''
       const proof = st.mode === 'bundle'
-        ? (B.verified ? `<div class="proofbox ok">${Icon('shield')}<div><b>함께 적용 회귀 검증 통과</b><span>검증된 수정 ${(f.combined && f.combined.fixed_count) || 0}건을 함께 적용한 사본을 다시 봄, 새로 생긴 결함 ${((f.combined && f.combined.regress) || []).length}건</span></div></div>`
-          : `<div class="proofbox">${Icon('dash')}<div><b>함께 적용 회귀 검증이 끝나지 않았습니다</b><span>${esc(B.reason || '묶음 결과가 없습니다')}</span></div></div>`)
+        ? (B.verified ? `<div class="proofbox ok">${Icon('shield')}<div><b>${JN ? '회귀 실패 없음' : '함께 적용 회귀 검증 통과'}</b><span>검증된 수정 ${(f.combined && f.combined.fixed_count) || 0}건을 함께 적용한 사본을 다시 봄, 새로 생긴 결함 ${((f.combined && f.combined.regress) || []).length}건</span></div></div>${envBox}`
+          : `<div class="proofbox">${Icon('dash')}<div><b>함께 적용 회귀 검증이 끝나지 않았습니다</b><span>${esc(B.reason || '묶음 결과가 없습니다')}</span></div></div>${envBox}`)
         : st.mode === 'single'
-          ? `<div class="proofbox">${Icon('ruler')}<div><b>이 결함의 개별 검증만 있습니다</b><span>고친 사본을 다시 열어 이 결함을 잰 결과만 통과했습니다. 다른 수정과 함께 적용했을 때의 회귀 검증은 아닙니다.</span></div></div>`
+          ? `<div class="proofbox">${Icon('ruler')}<div><b>이 수정의 개별 검증만 있습니다</b><span>${impact ? `이 수정만 넣은 사본으로 등록 화면 ${nScreens}곳, 크기 ${nSizes}개를 다시 재어 새로 생긴 결함 ${impact.regress}건이었습니다. ` : ''}다른 수정과 함께 적용했을 때의 회귀 검증은 아닙니다.</span></div></div>`
           : `<div class="proofbox">${Icon('sparkle')}<div><b>다시 고치기는 아직 열려 있지 않습니다</b><span>수정 기록을 시도마다 보관하는 기능이 생기면 고를 수 있습니다.</span></div></div>`
       const pv = preview.key === pkey() ? preview : { state: 'idle' }
       const pvHtml = !(st.mode === 'bundle' || st.mode === 'single') || !local || !chosen.length ? ''
@@ -129,7 +163,9 @@ window.DqaApprove = (() => {
           <section class="panel" aria-labelledby="nt"><header><h2 id="nt">적용하지 않는 항목 ${na.length}건</h2><span>이번에 적용하지 않습니다</span></header><ul class="notapplied" id="na">${na.map(d => `<li><span>${esc(d.title)}<span class="m">#${d.n} ${esc(d.rule)}, ${esc(why(d))}</span></span>${vd(d.verdict)}</li>`).join('')}</ul></section>
         </div>
         <aside class="panel sum" aria-labelledby="st"><header><h2 id="st">반영 요약</h2></header>
-          <div class="big"><b id="selN">${chosen.length}</b><span id="selT">${st.mode === 'refix' ? '건 다시 고치기' : `건 적용, 파일 ${st.mode === 'bundle' ? (chosen.length ? bundleFiles.length : 0) : filesOf(chosen).length}개`}</span></div>
+          ${st.mode === 'single' && impact
+            ? `<div class="big"><b id="selN">1</b><span id="selT">개 수정 적용</span></div><p class="scope" id="selScope">고른 결함 1건, 실제로 바뀌는 결함 ${impact.fixed.length}건, 화면 ${impact.screens.length}곳, 파일 ${impact.files.length}개</p>`
+            : `<div class="big"><b id="selN">${chosen.length}</b><span id="selT">${st.mode === 'refix' ? '건 다시 고치기' : `건 적용, 파일 ${st.mode === 'bundle' ? (chosen.length ? bundleFiles.length : 0) : filesOf(chosen).length}개`}</span></div>`}
           <div id="proof">${proof}</div>
           <div class="foot">${foot}<a class="btn ghost" id="back" href="#/runs/${esc(id)}">결과로 돌아가기</a></div>
         </aside></div></main></div></div>`
