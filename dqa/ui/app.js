@@ -234,81 +234,11 @@ function viewNew () {
   }
 }
 
-function liveCards (id, j) {
-  return (j.defects || []).map(d => `<details class="finding"><summary><span class="chip warn">${esc(d.rule)}</span><b>${esc(d.rule_name || d.rule)}</b><span>${esc((d.labels || []).slice(0, 2).join(', '))}</span></summary><div><p class="small muted">${esc((d.widths || []).map(w => `${w.w}×${w.h}: ${w.px} ${w.metric || ''}`).join(' / '))}</p>${(d.evidence || []).slice(0, 3).map(e => `<p class="small">${esc(e.text)}</p>`).join('')}${d.judge && d.judge.status === 'ok' ? `<p>${esc(d.judge.problem)}</p><p class="hint">기대: ${esc(d.judge.expected)}</p>` : `<p class="hint">${d.judge && d.judge.status === 'fallback' ? esc(d.judge.reason) : j.running ? '문제 설명은 검사 후 덧붙입니다.' : '측정 근거로 항목을 확인하세요.'}</p>`}</div></details>`).join('') || `<div class="empty compact">${j.running ? '측정이 끝난 범위부터 발견한 항목이 나타납니다.' : '완료한 측정 범위에 발견된 항목이 없습니다.'}</div>`
-}
-async function viewLive (id, initial) {
-  let inFlight = false; const hash = location.hash; const openCards = new Set()
-  $('#app').innerHTML = `${topbar(`<div class="headrow"><a class="iconbtn" href="#/" aria-label="검사 기록으로">${ICON.back}</a><b>검사 진행</b></div>`, '')}
-    <main class="run2 live-wrap"><section class="run2-head"><div class="run2-title"><h1 id="live-title">화면을 확인하고 있습니다</h1><p id="live-message" role="status" aria-live="polite"></p></div><div class="live-controls"><span class="muted num" id="live-count"></span><span class="muted num" id="live-elapsed"></span><button class="btn" id="live-stop">검사 중지</button><button class="btn primary" id="see-results" hidden>검사 결과 정리 보기</button></div></section>
-    <ol class="phases" id="live-phases" aria-label="검사 단계"></ol>
-    <div id="live-warning" role="status"></div><div id="live-repair-status" class="repair-progress-note" hidden></div>
-    <div class="run2-grid">
-      <div class="run2-main"><div id="present-evidence" hidden></div>${DqaInspection.html()}</div>
-      <aside class="run2-side" aria-label="발견한 문제와 기록">
-        <section id="live-priority" class="live-priority" aria-label="먼저 확인할 문제"></section>
-        <section class="live-findings"><div class="titlerow"><h2 class="h2" id="live-findings-title">발견한 항목</h2><span class="chip warn" id="live-found"></span></div><p class="hint" id="live-provisional"></p><div id="live-cards"></div></section>
-        <details class="side-fold"><summary>세부 단계</summary><ol class="live-stages" id="live-stages" aria-label="세부 단계"></ol></details>
-        <details class="side-fold activity-panel" aria-label="실행 로그"><summary>실행 기록 <span class="activity-indicator" id="live-sync">연결 중</span></summary><p class="hint">서버에 기록된 작업을 순서대로 보여줍니다.</p><label class="log-follow"><input type="checkbox" id="live-log-follow" checked> 최신 기록 따라가기</label><ol class="events" id="ev"></ol><details id="live-model-panel" open hidden><summary>모델 도구 호출</summary><pre id="live-model-actions"></pre></details></details>
-        <details class="side-fold"><summary>발표 순서</summary>${DqaPresentation.html()}</details>
-      </aside>
-    </div>
-    </main>`
-  if (inspectionView) inspectionView.close()
-  inspectionView = DqaInspection.mount(id, api, file, toast)
-  const presentationView = DqaPresentation.mount(id, esc, file, inspectionView)
-  $('#see-results').onclick = () => { inspectionView.close(); inspectionView = null; clearInterval(timer); viewReview(id) }
-  const update = j => {
-    if (location.hash !== hash || !$('#live-message')) return
-    const info = DqaState.progress(j); const p = j.pipeline || {}; inspectionView.update(j)
-    $('#live-title').textContent = j.manifest && j.manifest.title || '검사 준비 중'
-    const repair = j.repair
-    $('#live-repair-status').hidden = !repair?.fix_pipeline
-    $('#live-repair-status').textContent = repair?.fix_pipeline ? '코드 수정 · 재검증 — ' + ({ running: '진행 중', succeeded: '완료', failed: '실패', cancelled: '중단' }[repair.fix_pipeline.state] || '상태 확인 중') : ''
-    $('#live-message').textContent = repair?.fix_pipeline?.message || info.message
-    $('#live-model-panel').hidden = !repair?.fix?.app_plan
-    const modelLog = $('#live-model-actions')
-    const decisions = (repair?.fix?.app_plan?.tasks || []).flatMap(t => t.decisions || [])
-    const modelText = decisions.map(d => JSON.stringify(d, null, 2)).join('\n\n')
-    if (modelLog.textContent !== modelText) { const previous = modelLog.scrollTop; modelLog.textContent = modelText; modelLog.scrollTop = $('#live-log-follow').checked ? modelLog.scrollHeight : previous }
-    if (repair?.fix_pipeline) { $('#see-results').textContent = '수정 결과와 전후 비교'; $('#see-results').onclick = () => { location.hash = '#/runs/' + id + '/fix' } }
-
-    const checkSeconds = j.pipeline?.finished_at ? (Date.parse(j.pipeline.finished_at) - Date.parse(j.pipeline.started_at)) / 1000 : info.elapsed
-    const rp = repair?.fix_pipeline
-    const repairSeconds = rp?.started_at ? ((rp.finished_at ? Date.parse(rp.finished_at) : Date.now()) - Date.parse(rp.started_at)) / 1000 : null
-    $('#live-elapsed').textContent = !j.running && !j.pipeline?.finished_at ? '' : `검사 ${dur(checkSeconds)}${repairSeconds === null ? '' : ' · 수정 ' + dur(repairSeconds)}`
-    $('#live-phases').innerHTML = DqaState.phases(info, repair, { autofix: j.manifest?.autofix, running: !!j.running }).map(ph => `<li class="${ph.status}"><span class="bar"><i style="width:${Math.round(ph.ratio * 100)}%"></i></span><span class="pl">${ph.status === 'done' ? Icon('check') : ph.status === 'failed' ? Icon('x') : ph.status === 'skipped' ? Icon('dash') : ''}${esc(ph.label)}${ph.count && ph.status === 'now' ? ` <span class="num">${esc(ph.count)}</span>` : ''}${ph.status === 'skipped' ? ' <span class="muted">생략</span>' : ph.status === 'failed' ? ' <span class="muted">실패</span>' : ''}</span></li>`).join('')
-    $('#live-stages').innerHTML = info.stages.map(v => `<li class="${esc(v.status)}"><span class="stage-dot" aria-hidden="true"></span><b>${esc(v.label)}</b><span class="small">${esc(v.text)}</span></li>`).join('')
-    $('#live-count').textContent = info.total ? `크기 측정 ${info.done}/${info.total}${info.failed ? ` · 실패 ${info.failed}` : ''}` : '크기 확인 중'
-    $('#see-results').hidden = j.running || !j.manifest.summary
-    const ordered = [...(j.defects || [])].sort((a, b) => DqaTriage.compare(a, b))
-    const priorityHtml = ordered.length ? `<div class="live-priority-heading"><h2>${repair?.fix_pipeline ? '수정 전에 발견한 문제' : '먼저 확인할 문제'}</h2><span>${j.provisional ? '측정 중 발견' : '측정 완료'} · ${ordered.length}건</span></div><div class="live-priority-list">${ordered.slice(0, 3).map(d => `<button type="button" data-live-issue="${esc(d.id)}"><span class="priority-tag ${DqaTriage.priority(d).tone}">${esc(DqaTriage.priority(d).label)}</span><strong>${esc((d.labels || []).slice(0, 2).join(', '))}</strong><b>${esc(DqaTriage.title(d))}</b><span>${esc(DqaTriage.fact(d))}</span></button>`).join('')}</div>` : '<p class="hint">발견한 문제가 생기면 이곳에 심각도 순으로 표시됩니다.</p>'
-    const priorityEl = $('#live-priority'); if (priorityEl.dataset.html !== priorityHtml) { priorityEl.innerHTML = priorityHtml; priorityEl.dataset.html = priorityHtml; $$('[data-live-issue]').forEach(b => { b.onclick = () => { const d = ordered.find(d => d.id === b.dataset.liveIssue); if (d && inspectionView.selectDefect(d)) $('.element-inspector').scrollIntoView({ block: 'start', behavior: 'auto' }); else toast('해당 요소의 기록을 준비하고 있습니다.') } }) }
-    $('#live-found').textContent = `${(j.defects || []).length}건`
-    $('#live-provisional').textContent = j.provisional ? '검사 중인 항목입니다. 묶기·재측정·이전 코드와 비교한 뒤 개수와 판정이 달라질 수 있습니다.' : j.running ? '화면 측정이 끝났습니다. 설명을 기다리는 동안 측정 근거를 확인할 수 있습니다.' : '검사가 끝났습니다. 요소별 측정 근거와 정리된 결과를 확인하세요.'
-    const cards = $('#live-cards'); const html = liveCards(id, j)
-    if (cards.dataset.content !== html) {
-      $$('details', cards).forEach((d, i) => { if (d.open) openCards.add(i); else openCards.delete(i) })
-      cards.innerHTML = html; cards.dataset.content = html; $$('details', cards).forEach((d, i) => { d.open = openCards.has(i) })
-    }
-    presentationView.update(j)
-    const terminal = !j.running
-    $('#live-stop').hidden = terminal
-    const failed = terminal && (!j.manifest.summary || p.state !== 'succeeded' || (repair?.fix_pipeline && repair.fix_pipeline.state !== 'succeeded'))
-    $('#live-warning').innerHTML = failed ? `<div class="banner warn" role="status">${esc(repair?.fix_pipeline?.error || p.error || j.manifest.error || info.message)}<span>완료한 측정은 아래에 남아 있습니다.</span><a class="btn sm" href="#/new">다시 검사</a></div>` : ''
-    const log = $('#ev'); const previousTop = log.scrollTop; const logHtml = eventsHtml(j.events)
-    if (log.innerHTML !== logHtml) { log.innerHTML = logHtml; log.scrollTop = $('#live-log-follow').checked ? log.scrollHeight : previousTop }
-    $('#live-sync').textContent = j.running ? '수신 중 · ' + new Date().toLocaleTimeString('ko-KR', { hour12: false }) : '저장된 실행 기록'
-    $('#live-sync').classList.toggle('is-live', !!j.running)
-    if (terminal) {
-      clearInterval(timer)
-      $('#live-title').textContent = (j.manifest.title || '검사').replace('(작업 중)', '(로컬 사본)') + (!failed ? ' · 완료' : ' · 일부 결과')
-    }
-  }
-  $('#live-log-follow').onchange = () => { if ($('#live-log-follow').checked) $('#ev').scrollTop = $('#ev').scrollHeight; if ($('#live-model-actions')) $('#live-model-actions').scrollTop = $('#live-model-actions').scrollHeight }
-  $('#live-stop').onclick = async () => { const b = $('#live-stop'); b.disabled = true; b.textContent = '중지 요청 중'; try { await api('/api/stop', { run_id: id }) } catch (e) { toast(e.message); b.disabled = false } }
-  const tick = async () => { if (inFlight || location.hash !== hash) return; inFlight = true; try { const j = await api(`/api/runs/${id}/live`); if (!j.running || j.pipeline?.state === 'succeeded') j.repair = await api(`/api/runs/${id}`); update(j) } catch (e) { console.error('live update', e); if ($('#live-warning')) $('#live-warning').textContent = '연결이 잠시 끊겼습니다. 마지막으로 받은 결과를 표시하며 다시 연결합니다.'; if ($('#live-sync')) { $('#live-sync').textContent = '재연결 중'; $('#live-sync').classList.remove('is-live') } } finally { inFlight = false } }
-  clearInterval(timer); timer = setInterval(tick, 1000); await tick()
+// 검사 진행 화면은 run.js(DqaRun)가 그린다. 측정 기록(SSE)과 /live, 끝난 뒤 /api/runs/:id만 쓴다
+let runView = null
+function viewLive (id) {
+  if (runView) runView.close()
+  runView = DqaRun.mount($('#app'), id, { esc, api, file, toast, DqaTriage, DqaState })
 }
 
 function wireReportRetry (id) { const b = $('#retry-report'); if (b) b.onclick = async () => { b.disabled = true; try { await api('/api/report', { run_id: id }); viewReview(id) } catch (e) { toast(e.message); b.disabled = false } } }
@@ -571,7 +501,7 @@ async function viewFix (id) {
 
 // ── 라우터 ──────────────────────────────────────────────
 async function route () {
-  reviewRequest++; clearInterval(timer); DqaFigma.close(); DqaLinkedReview.close(); if (inspectionView) { inspectionView.close(); inspectionView = null } document.onkeydown = null; window.onresize = null
+  reviewRequest++; clearInterval(timer); DqaFigma.close(); DqaLinkedReview.close(); if (inspectionView) { inspectionView.close(); inspectionView = null } if (runView) { runView.close(); runView = null } document.onkeydown = null; window.onresize = null
   const h = location.hash || '#/'
   let m
   try {

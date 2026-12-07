@@ -21,7 +21,7 @@
   function fact (d, size) {
     const widths = d.widths || []; const w = size ? widths.find(v => `${v.w}x${v.h}` === size) : widths[0]
     if (size && !w) return '이 크기에서는 이 항목을 측정하지 않았습니다'
-    const value = d.design && d.design.values && d.design.values.find(v => v.at !== 'alt')
+    const value = d.design && d.design.values && d.design.values.find(v => v.at !== 'alt' && v.design != null && v.impl != null)
     if (value) return `${PROPS[value.prop] || value.prop || '값'}: ${value.design === 'FILL' ? '부모 너비 채움' : value.design} → ${value.impl}`
     return w && w.text || (d.evidence || [])[0]?.text || '측정 근거를 확인하세요'
   }
