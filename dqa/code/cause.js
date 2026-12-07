@@ -104,7 +104,7 @@ function findCauses (defect, opts) {
   }
   // 클래스 이름으로 스타일 규칙 위치(CSS·HTML <style>·Vue·Svelte). 색·글자·모서리·크기 같은 스타일 결함이면 강한 근거.
   // 자동 생성 클래스(react-native-web의 css-·r-)는 뺀다
-  const styleDefect = !['T1', 'M1', 'M2', 'I1', 'I2', 'I3'].includes(defect.rule)
+  const styleDefect = !['T1', 'M1', 'M2', 'X1', 'I1', 'I2', 'I3'].includes(defect.rule)
   // 넘침의 원인이 바깥 상자(고정 폭 등)면 그 상자의 스타일 규칙을 먼저, 더 크게 본다(안쪽 글자 규칙보다 앞서게)
   const wideCls = [...new Set(defect.elements.flatMap((e) => (e.other && e.other.kind === 'wide' && e.other.cls) || []))].filter((c) => /^[A-Za-z_][\w-]*$/.test(c)).slice(0, 2)
   for (const c of wideCls) {

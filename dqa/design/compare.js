@@ -6,6 +6,8 @@ const { sha1 } = require('../core/util')
 
 const RULE_NAME = { T1: '문구 다름', M1: '시안 글자 없음', M2: '시안 그림 없음', D2: '색 다름', D3: '글자 스타일 다름', D5: '모서리·테두리 다름', L1: '정렬 어긋남', L2: '간격 다름', F1: '크기 방식 다름', G1: '글자 기호 아이콘' }
 const SEVERITY = { T1: '높음', M1: '높음', M2: '중간', D2: '중간', D3: '중간', D5: '낮음', L1: '중간', L2: '중간', F1: '중간', G1: '중간' }
+// RAG 카드(dify/)와 따로 두는 새 시안 규칙. Dify 경로는 쓰지 않으므로 카드 범위 시험에 넣지 않는다
+const EXTRA_RULES = { X1: { name: '시안에 없는 요소', severity: '중간' } }
 const TOL = { color: 10, fontSize: 1, weight: 100, lineHeight: 2, letter: 0.5, radius: 2, gap: 3, align: 3, size: 4, grow: 10, pin: 8, fuzzy: 0.6 }
 const SKIP_NAME = /^(status ?bar|statusbar|home ?indicator|상태 ?표시줄|홈 ?인디케이터)$/i
 const BUTTON_NAME = /\b(button|cta|pressable|call[\s-]+to[\s-]+action)\b|버튼/i
@@ -285,6 +287,28 @@ function * compareSteps (spec, dom, alt, opt = {}, tall = null) {
     const txt = kind === 'diff' ? `글꼴: 시안 ${u.n.text.fontFamily}, 구현 ${u.t.style.fontFamily}` : `글꼴: 시안 글꼴 ${u.n.text.fontFamily}가 이 화면에 없어 대체 글꼴로 그려진다(글꼴 파일을 불러오지 않음)`
     add('D3', kind === 'diff' ? 'font-family_diff' : 'font_missing', n, 1, `${txt} · 글자 ${n}개`, u, { design_value: u.n.text.fontFamily, impl_value: kind === 'diff' ? u.t.style.fontFamily : `${u.t.style.fontFamily}(없음)`, prop: 'font-family', count: n, font_kind: kind })
   }
+  // X1: 구현에는 있는데 시안 어디에도 없는 버튼(남겨 둔 개발용 바로가기, 시안에서 지운 메뉴 등).
+  // 시안과 이 화면이 맞는 짝일 때만(시안 글자 3개 이상 짝지음) 보고, 기호뿐인 아이콘 버튼과 시안 글자를 품은 버튼은 뺀다.
+  if (units.filter(u => !u.boxOnly).length >= 3) {
+    const designWords = dTexts.map(n => norm(n.text.content))
+    const frameH = designHeight || spec.frame?.height; const frameW = designWidth || spec.frame?.width
+    const extras = []
+    for (const b of dom.boxes || []) {
+      if (!b.button) continue
+      const label = norm(b.buttonText || b.label)
+      if (!label || label.length > 40 || !/[\p{L}\p{N}]{2,}/u.test(label)) continue
+      if (dom.texts.some(t => used.has(t.i) && (t.i === b.i || (t.anc || []).includes(b.i)))) continue
+      if (designWords.some(w => sim(w, label) >= TOL.fuzzy)) continue
+      if (dom.boxes.some(o => o.ph && (o.i === b.i || (o.anc || []).includes(b.i)))) continue
+      const sb = shift(b.box, ox, oy)
+      if ((frameH && sb.top >= frameH) || (frameW && (sb.right <= 0 || sb.left >= frameW))) continue
+      extras.push({ b, label })
+    }
+    for (const { b, label } of extras) {
+      if (extras.some(o => o.b !== b && (b.anc || []).includes(o.b.i))) continue
+      issues.push({ rule: 'X1', metric: 'extra_element', value: 1, threshold: 1, text: `구현의 버튼 "${label.slice(0, 40)}"이 시안에 없다(남겨 둔 개발용 버튼이나 시안에서 지운 요소인지 확인)`, dom: pick(b, b.box), design: null, design_value: '없음', impl_value: label, prop: '요소' })
+    }
+  }
   // 4) 크기 방식(F1): 시안의 Fill·고정을 기준 크기의 폭과 넓은 크기에서의 변화로 확인한다
   const widthAt = (d, i) => (d && d.widths ? d.widths[i] : undefined)
   for (const u of units) {
@@ -442,7 +466,7 @@ function designDefects (issues, { screen, side, ref, w, h, shot, marked }) {
     const fp = font ? `design|${it.rule}|font:${it.design_value}:${it.font_kind}:${it.font_kind === 'diff' ? it.impl_value : ''}` : `design|${it.rule}|${it.design && it.design.id ? `node:${it.design.id}` : it.dom.path}`
     return {
       id: `${screen.replace(/\//g, '-')}-${it.rule}-${sha1(fp).slice(0, 6)}`,
-      rule: it.rule, rule_name: RULE_NAME[it.rule], severity: it.font_kind === 'blocked' || it.blocked ? '사람 확인 필요' : SEVERITY[it.rule], kind: 'design',
+      rule: it.rule, rule_name: RULE_NAME[it.rule] || EXTRA_RULES[it.rule]?.name, severity: it.font_kind === 'blocked' || it.blocked ? '사람 확인 필요' : SEVERITY[it.rule] || EXTRA_RULES[it.rule]?.severity, kind: 'design',
       screen, side, ref, fps: [fp], labels: [label.slice(0, 40)],
       elements: [{ fp, label: label.slice(0, 40), tag: it.dom ? it.dom.tag : null, cls: it.dom ? it.dom.cls : [], pcls: it.dom ? it.dom.pcls : [], path: it.dom ? it.dom.path : null, representation: it.dom?.representation || null, components: it.dom?.components || [], box: it.dom ? it.dom.box : null, design: it.design }],
       widths: [{ w, h, px: Math.max(...items.map((x) => x.value)), metric: it.metric, canvas_px: Math.max(...items.map((x) => x.value)), items: items.length, scroll_y: 0, step: 0, shot: marked || null, clean: shot || null, text: items.map((x) => x.text).join(' · ') }],
@@ -454,4 +478,4 @@ function designDefects (issues, { screen, side, ref, w, h, shot, marked }) {
   })
 }
 
-module.exports = { compareDesign, compareDesignLive, designDefects, flatten, RULE_NAME, SEVERITY, TOL }
+module.exports = { compareDesign, compareDesignLive, designDefects, flatten, RULE_NAME, SEVERITY, EXTRA_RULES, TOL }
