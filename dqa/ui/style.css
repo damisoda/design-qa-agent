@@ -915,3 +915,6 @@ pre.patch .add { background: var(--pass-bg); color: var(--pass); }
 .check-mode { display:flex; flex-wrap:wrap; gap:6px 18px; margin-top:8px; font-size:13px; }
 .check-mode label, .check-llm { display:inline-flex; align-items:center; gap:6px; }
 .check-llm { margin-top:6px; font-size:13px; color:var(--muted, #555); }
+#artifact-import { margin:10px 0; }
+#artifact-import .hint { margin:4px 0; }
+.screen-list-actions { display:flex; gap:6px; flex-wrap:wrap; }

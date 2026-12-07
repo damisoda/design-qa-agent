@@ -568,6 +568,15 @@ async function handle (req, res, cfg) {
       } catch (e) { return send(res, 200, { ok: false, error_type: 'invalid_argument', message: e.message }) }
     }
     if (req.headers['x-dqa'] !== '1') return send(res, 403, { ok: false, error: 'X-DQA 머리글이 없다' })
+    if (p === '/api/designs/artifact') { // Claude 아티팩트 화면 HTML 폴더 → 시안 목록
+      try {
+        const body = await readBody(req, 100000)
+        const dir = assertAllowedPath(String(body.dir || '').trim(), cfg)
+        const group = String(body.group || 'artifact').replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(0, 30) || 'artifact'
+        const rows = await require('../design/artifact').importFolder(dir, { group, page: body.page || null })
+        return send(res, 200, { ok: true, designs: rows })
+      } catch (e) { return send(res, 400, { ok: false, error: e.message }) }
+    }
     if (p === '/api/designs') { // Figma 플러그인이 보낸 시안(여러 프레임)
       try {
         const body = await readBody(req, 40 * 1024 * 1024)

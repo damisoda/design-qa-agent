@@ -177,7 +177,7 @@ function viewNew () {
       : st.kind === 'url' ? `<label class="field">비교 기준 주소<input data-k="baseUrl" value="${esc(st.baseUrl)}" placeholder="선택 사항"></label><label class="field">원인 파일을 찾을 소스 폴더<input data-k="src" value="${esc(st.src)}" placeholder="선택 사항"></label>`
         : `<label class="field">비교할 빌드<select data-k="baseDist"><option value="">없음</option>${OPT.dists.map(d => `<option value="${esc(d.name)}" ${st.baseDist === d.name ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label>`
   $('#app').innerHTML = `${topbar(null, '<a class="btn" href="#/">검사 기록</a>')}
-    <main class="wrap new-simple"><div class="import-heading"><span class="page-kicker">새 검사</span><h1>어떤 화면을 비교할까요?</h1><p class="muted">Figma 시안과 로컬 화면을 연결하면, 문제를 찾아 사본에서 수정하고 다시 검증합니다.</p></div>
+    <main class="wrap new-simple"><div class="import-heading"><span class="page-kicker">새 검사</span><h1>어떤 화면을 비교할까요?</h1><p class="muted">Figma 시안이나 Claude 아티팩트를 로컬 화면과 연결하면, 차이를 찾고 원하면 사본에서 수정해 다시 검증합니다.</p></div>
     <form class="card form" id="nf">
       <div class="comparison-pair">${DqaFigma.html(st, DESIGNS)}<section class="local-target"><div class="section-heading"><span class="step-number">02</span><div><h2>로컬 화면 연결</h2><p class="hint">프로젝트를 선택하고 시안에 대응하는 화면을 고르세요.</p></div></div><div class="project-location">${target}</div><div id="local-target">${DqaTarget.card(st, DESIGNS || [])}</div></section></div><section id="comparison-summary" class="comparison-summary">${DqaTarget.summary(st, DESIGNS)}</section>
       <div class="check-defaults"><span class="step-number">03</span><div><b>연결한 화면으로 검사 시작</b><p class="hint">이 컴퓨터에서 화면을 열어 시안과 비교합니다. 원본 적용은 결과를 확인한 뒤 승인합니다.</p>

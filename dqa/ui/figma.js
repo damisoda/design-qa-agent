@@ -24,6 +24,10 @@
     return `<section class="figma-connect" aria-label="Figma 시안 연결"><div class="section-heading"><span class="step-number">01</span><div><h2>Figma 시안 가져오기</h2><p class="hint">Figma에서 프레임을 선택한 뒤 가져오세요.</p></div></div><label class="hint"><input type="checkbox" id="figma-follow" ${st.figmaAuto !== false ? 'checked' : ''}> Figma 선택 자동 연결</label><p class="hint connection-note">이 페이지를 열어 두면 Figma의 선택을 따라갑니다. 시안 변경은 다시 가져와야 반영됩니다.</p><button class="btn" type="button" id="figma-open" ${st.figmaOpening ? 'disabled' : ''}>Figma 연결하기</button>
       <div id="figma-status" role="status" aria-live="polite">${esc(connectionMessage(st, st.figmaFiles || [], !!d))}</div><div id="figma-guide">${guide(st, st.figmaFiles || [])}</div><div id="figma-files"></div>
       <div id="figma-chosen">${d ? `${st.figmaBatch?.length > 1 ? `<label class="field">가져온 프레임<select id="imported-frame">${st.figmaBatch.map(x => `<option value="${esc(x.name)}" ${d.name === x.name ? 'selected' : ''}>${esc(x.frame)}</option>`).join('')}</select></label>` : ''}${preview(d)}` : ''}</div>
+      <details id="artifact-import" ${st.artifactOpen ? 'open' : ''}><summary>Claude 아티팩트에서 가져오기</summary>
+      <p class="hint">아티팩트의 화면 HTML(*.dc.html)과 canvas.json을 받은 폴더를 넣으면, 화면마다 시안으로 가져옵니다. claude.ai에 직접 접속하지 않습니다.</p>
+      <label class="field">아티팩트 화면 폴더<input id="artifact-dir" value="${esc(st.artifactDir || '')}" placeholder="/Users/.../my-artifact" autocomplete="off"></label>
+      <div class="manual-screen-input"><button class="btn sm" type="button" id="artifact-import-btn">아티팩트 시안 가져오기</button><span class="hint" id="artifact-status" role="status">${esc(st.artifactStatus || '')}</span></div></details>
       <details id="figma-help"><summary>다른 시안 가져오기 · 연결 도움말</summary>
       <label class="field">Figma 파일·프레임 링크<input id="figma-url" type="url" value="${esc(st.figmaUrl || '')}" placeholder="https://www.figma.com/design/…"></label>
       <p class="hint">Figma에서 프레임을 선택하고 ‘dqa 시안 내보내기’ 플러그인을 실행하면, 이 화면에서 바로 가져올 수 있습니다.</p>
@@ -37,6 +41,19 @@
   }
   function close () { clearInterval(timer); timer = null; active = null }
   function mount (st, api, getDesigns, setDesigns, rerender, toast) {
+    const artBtn = document.getElementById('artifact-import-btn')
+    if (artBtn) artBtn.onclick = async () => {
+      const dir = document.getElementById('artifact-dir').value.trim(); st.artifactDir = dir; st.artifactOpen = true
+      if (!dir.startsWith('/')) { st.artifactStatus = '폴더의 전체 경로를 넣어 주세요'; return rerender() }
+      artBtn.disabled = true; document.getElementById('artifact-status').textContent = '화면을 열어 시안으로 바꾸고 있습니다…'
+      try {
+        const r = await api('/api/designs/artifact', { dir })
+        const list = (await api('/api/designs')).designs || []; setDesigns(list)
+        const paired = window.DqaTarget ? window.DqaTarget.autoPair(st, list) : 0
+        st.artifactStatus = `아티팩트 화면 ${r.designs.length}개를 가져왔습니다.${paired ? ` 화면 이름으로 ${paired}개를 자동 연결했습니다.` : ' 아래 화면마다 비교할 시안을 고르세요.'}`
+      } catch (e) { st.artifactStatus = e.message }
+      rerender()
+    }
     close(); active = st; let busy = false; let signature = ''; let lastReady = st.figmaReady || ''
     const status = message => { const e = document.getElementById('figma-status'); if (e && active === st) e.textContent = message }
     const wireClear = () => {

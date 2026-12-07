@@ -48,7 +48,7 @@ function connect (body, cfg, { designRequired = true, variants = false } = {}) {
     const p = routePath(input.path || screen.path)
     if (!p || dynamic(p)) throw new Error('실제로 열 주소를 넣어 주세요. 예: /products/123 (외부 주소와 :id 같은 자리표시는 사용할 수 없습니다.)')
     if (screen.registered && p !== screen.path) throw new Error('등록된 진입 절차의 시작 주소는 변경할 수 없습니다.')
-    if ((input.design || designRequired) && !names.has(input.design)) throw new Error('각 화면에 비교할 Figma 프레임을 연결해 주세요.')
+    if ((input.design || designRequired) && !names.has(input.design)) throw new Error('각 화면에 비교할 시안(Figma 프레임 또는 Claude 아티팩트 화면)을 연결해 주세요.')
     let id=screen.id
     if (!screen.registered || variant) {
       id='auto/'+hash(info.local+'\n'+screen.id+'\n'+p+(variant ? '\n'+variant : ''))
