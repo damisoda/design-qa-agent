@@ -10,6 +10,9 @@ eval/private/
 eval/synth/shots/
 eval/synth/*/shots/
 
+# 이 컴퓨터만의 설정(로컬 모델 주소 등)
+dqa/config/local.json
+
 # 부산물
 __pycache__/
 *.pyc

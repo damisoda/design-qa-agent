@@ -74,7 +74,7 @@ async function userChecks (cfg) {
   const o = cfg.ollama || {}
   let host = ''; try { host = new URL(o.url).hostname } catch (e) {}
   const tags = o.url ? await getJSON(`${o.url}/api/tags`, 4000) : null
-  add({ id: 'ollama', group: '문제 설명 모델', name: '로컬 모델 서버(Ollama) 응답', ok: !!tags, detail: tags ? `${o.url} 응답함` : `${o.url || '주소 없음'} 응답 없음`, fix: 'Ollama 앱을 켜거나 터미널에서 ollama serve 를 실행하세요.', optional: true })
+  add({ id: 'ollama', group: '문제 설명 모델', name: '로컬 모델 서버(Ollama) 응답', ok: !!tags, detail: `${o.url || '주소 없음'} ${tags ? '응답함' : '응답 없음'}(설정: ${cfg.ollama_from || 'config/default.json'})`, fix: 'Ollama 앱을 켜거나 터미널에서 ollama serve 를 실행하세요. 다른 주소의 Ollama를 쓰려면 dqa/config/local.json에 {"ollama": {"url": "http://127.0.0.1:11434", "model": "모델 이름"}}을 쓰거나 DQA_OLLAMA_URL을 지정한 뒤 서버를 다시 켜세요.', optional: true })
   const selected = tags && (tags.models || []).find(m => m.name === o.model || m.model === o.model)
   add({ id: 'model', group: '문제 설명 모델', name: '설명에 쓸 모델', ok: !!selected, detail: !tags ? '서버 응답을 기다림' : selected ? o.model : `${o.model} 없음`, fix: `ollama pull ${o.model} 로 모델을 받으세요.`, optional: true, blocked_by: tags ? null : 'ollama' })
   const ps = selected ? await getJSON(`${o.url}/api/ps`, 4000) : null
