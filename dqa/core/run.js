@@ -100,7 +100,7 @@ async function check (args, cfg) {
   save()
   run.event('start', `${m.title}${t.base ? ` (비교: ${t.base.ref})` : ''}`)
   const stage = async (name, fn) => {
-    const labels = { ios: '아이폰 사파리에서 키보드·확대·글리프·안전영역을 확인하고 있습니다', measure: '화면을 크기별로 측정하고 있습니다', design: 'Figma 시안 값과 구현 값을 비교하고 있습니다', interact: '버튼과 링크를 눌러 반응을 확인하고 있습니다', verify: '재측정과 변경 비교를 확인하고 있습니다', cause: '원인 파일과 줄을 찾고 있습니다', judge: '문제 설명 단계를 준비하고 있습니다' }
+    const labels = { ios: '아이폰 사파리에서 키보드·확대·글리프·안전영역을 확인하고 있습니다', measure: '화면을 크기별로 측정하고 있습니다', design: '시안 값과 구현 값을 비교하고 있습니다', interact: '버튼과 링크를 눌러 반응을 확인하고 있습니다', verify: '재측정과 변경 비교를 확인하고 있습니다', cause: '원인 파일과 줄을 찾고 있습니다', judge: '문제 설명 단계를 준비하고 있습니다' }
     const t0 = Date.now(); progress.stage(name, 'running', labels[name] || name)
     try { const out = await fn(); progress.stage(name, m.failures.length && ['measure', 'design', 'interact', 'ios', 'journey'].includes(name) ? 'incomplete' : 'done', (labels[name] || name).replace('하고 있습니다', '했습니다')); return out }
     catch (e) { progress.stage(name, 'failed', e.message); throw e }

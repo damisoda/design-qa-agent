@@ -37,6 +37,9 @@ window.DqaResults = (() => {
   const byId = (id) => C.D.defects.find(d => d.id === id)
   const scr = (id) => C.D.screens.find(s => s.id === id) || { id, title: id }
   const fixItem = (d) => { const items = (C.D.fix && C.D.fix.items) || []; return items.find(x => x.defect_id === d.id || (x.target_ids || []).includes(d.id)) || items.find(x => x.verified != null && (((x.attempts || [])[x.verified] || {}).fixed || []).includes(d.id)) }
+  // 시안 출처 이름: Figma에서 가져온 시안만 'Figma', 아티팩트 등은 그냥 '시안'
+  const isFigma = () => Object.values((C.D.m && C.D.m.design) || {}).some(x => x && x.figma)
+  const desName = () => isFigma() ? 'Figma 시안' : '시안'
   const widthAt = (d, size) => (d.widths || []).find(w => `${w.w}x${w.h}` === size)
 
   // 수정 뒤 값: 묶음 적용 뒤 다시 잰 목록(fixes.json combined.after)에 남아 있으면 그 값, 없으면 사라진 것
@@ -172,22 +175,22 @@ window.DqaResults = (() => {
     const bw = Math.round(vw * fit), bh = Math.round(vh * fit)
     const shot = (k, src, alt, extra = '') => src
       ? `<div class="shot${C.st.zoom ? ' zoomed' : ''}${extra}" data-b="${k}" style="width:${bw}px;height:${bh}px"><div class="pan" style="width:${bw * z}px;height:${bh * z}px">${img(src, alt)}<div class="ov"></div></div></div>`
-      : `<div class="shot" data-b="${k}" style="width:${bw}px;height:${bh}px"><div class="noshot">${k === 'after' ? (C.D.fix ? '이 화면과 크기의 수정 후 캡처가 없습니다' : '수정하지 않은 검사입니다') : k === 'figma' ? '이 화면에 연결한 Figma 시안이 없습니다' : '이 크기의 캡처가 없습니다'}</div></div>`
+      : `<div class="shot" data-b="${k}" style="width:${bw}px;height:${bh}px"><div class="noshot">${k === 'after' ? (C.D.fix ? '이 화면과 크기의 수정 후 캡처가 없습니다' : '수정하지 않은 검사입니다') : k === 'figma' ? '이 화면에 연결한 시안이 없습니다' : '이 크기의 캡처가 없습니다'}</div></div>`
     let html
     if (three) {
-      html = [['figma', 'Figma 시안', 'frame', F.figma, F.figmaSame ? '' : '시안 크기 다름'], ['before', '수정 전', 'code', F.before, sizeLabel(C.st.size)], ['after', '수정 후, 다시 잼', 'ruler', F.after, sizeLabel(C.st.size)]].filter(([k]) => k !== 'figma' || F.figma).map(([k, label, ic, src, note]) => `<div class="board ${k}" style="width:${bw}px"><div class="blabel">${Icon(ic)}<b>${label}</b><span class="src">${esc(note)}</span></div>${shot(k, src, label)}</div>`).join('')
+      html = [['figma', desName(), 'frame', F.figma, F.figmaSame ? '' : '시안 크기 다름'], ['before', '수정 전', 'code', F.before, sizeLabel(C.st.size)], ['after', '수정 후, 다시 잼', 'ruler', F.after, sizeLabel(C.st.size)]].filter(([k]) => k !== 'figma' || F.figma).map(([k, label, ic, src, note]) => `<div class="board ${k}" style="width:${bw}px"><div class="blabel">${Icon(ic)}<b>${label}</b><span class="src">${esc(note)}</span></div>${shot(k, src, label)}</div>`).join('')
     } else if (C.st.view === 'onion') {
       const base = C.st.onionBase === 'after' && F.after ? F.after : F.before
-      html = `<div class="board" style="width:${bw}px"><div class="onionctl"><b>Figma 겹치기</b><input type="range" id="onion" min="0" max="100" value="${C.st.onion}" aria-label="Figma 시안 겹침 정도" ${F.figma ? '' : 'disabled'}><span class="mono" id="onv">${C.st.onion}%</span>
+      html = `<div class="board" style="width:${bw}px"><div class="onionctl"><b>${isFigma() ? 'Figma' : '시안'} 겹치기</b><input type="range" id="onion" min="0" max="100" value="${C.st.onion}" aria-label="${desName()} 겹침 정도" ${F.figma ? '' : 'disabled'}><span class="mono" id="onv">${C.st.onion}%</span>
         <span class="seg" role="group" aria-label="아래 화면"><button aria-pressed="${C.st.onionBase === 'before'}" data-ob="before">수정 전</button><button aria-pressed="${C.st.onionBase === 'after'}" data-ob="after" ${F.after ? '' : 'disabled'}>수정 후</button></span></div>
-        ${base ? `<div class="shot${C.st.zoom ? ' zoomed' : ''}" data-b="${C.st.onionBase === 'after' && F.after ? 'after' : 'before'}" style="width:${bw}px;height:${bh}px"><div class="pan" style="width:${bw * z}px;height:${bh * z}px"><div class="onion-wrap">${img(base, '구현 화면')}${F.figma ? `<div class="figlayer" style="opacity:${C.st.onion / 100}">${img(F.figma, 'Figma 시안')}</div>` : ''}</div><div class="ov"></div></div></div>` : shot('before', null)}
-        ${F.figma ? '' : '<p class="zoomnote">연결한 Figma 시안이 없어 겹칠 수 없습니다.</p>'}</div>`
+        ${base ? `<div class="shot${C.st.zoom ? ' zoomed' : ''}" data-b="${C.st.onionBase === 'after' && F.after ? 'after' : 'before'}" style="width:${bw}px;height:${bh}px"><div class="pan" style="width:${bw * z}px;height:${bh * z}px"><div class="onion-wrap">${img(base, '구현 화면')}${F.figma ? `<div class="figlayer" style="opacity:${C.st.onion / 100}">${img(F.figma, desName())}</div>` : ''}</div><div class="ov"></div></div></div>` : shot('before', null)}
+        ${F.figma ? '' : '<p class="zoomnote">연결한 시안이 없어 겹칠 수 없습니다.</p>'}</div>`
     } else {
       const pairs = { ba: ['before', 'after'], fa: ['figma', 'after'], fb: ['figma', 'before'] }
       const ok = { ba: !!(F.before && F.after), fa: !!(F.figma && F.after), fb: !!(F.figma && F.before) }
       if (!ok[C.st.pair] || (F.after && C.st.pair === 'fb')) C.st.pair = ok.ba ? 'ba' : ok.fa ? 'fa' : 'fb'
       const [A, B] = pairs[C.st.pair]
-      const LBL = { before: '수정 전', after: '수정 후', figma: 'Figma' }
+      const LBL = { before: '수정 전', after: '수정 후', figma: isFigma() ? 'Figma' : '시안' }
       const src = { before: F.before, after: F.after, figma: F.figma }
       html = `<div class="board" style="width:${bw}px"><div class="onionctl"><b>손잡이로 비교</b><span class="seg" role="group" aria-label="비교할 두 화면"><button aria-pressed="${C.st.pair === 'ba'}" data-pair="ba" ${ok.ba ? '' : 'disabled'}>수정 전과 수정 후</button><button aria-pressed="${C.st.pair === 'fa'}" data-pair="fa" ${ok.fa ? '' : 'disabled'}>Figma와 수정 후</button>${!F.after && ok.fb ? `<button aria-pressed="${C.st.pair === 'fb'}" data-pair="fb">Figma와 수정 전</button>` : ''}</span><span class="zoomnote">왼쪽 ${LBL[A]}, 오른쪽 ${LBL[B]}</span></div>
         ${ok[C.st.pair] ? `<div class="shot wipe${C.st.zoom ? ' zoomed' : ''}" data-b="${B}" style="width:${bw}px;height:${bh}px;--x:${C.st.x}%"><div class="pan" style="width:${bw * z}px;height:${bh * z}px">

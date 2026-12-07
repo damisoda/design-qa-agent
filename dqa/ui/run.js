@@ -5,8 +5,8 @@
 // 예시 재생은 없다. 이벤트가 없으면 막대를 움직이지 않고 기다리는 중으로 둔다. 시간으로 진행률을 지어내지 않는다.
 window.DqaRun = (() => {
   const R = () => window.DqaResults
-  const PHASE_NAME = { measure: '측정 중', design: 'Figma 비교 중', interact: '눌러 보는 중' }
-  const STAGES = [['prepare', '작업 사본 만들기'], ['design', 'Figma 시안 연결'], ['interact', '버튼 눌러 보기'], ['ios', '아이폰 사파리 검사'], ['measure', '화면 재기'], ['journey', '사용자 흐름 확인'], ['verify', '재측정과 이전 코드 비교'], ['cause', '원인 파일 찾기'], ['judge', '문제 설명 정리']]
+  const PHASE_NAME = { measure: '측정 중', design: '시안 비교 중', interact: '눌러 보는 중' }
+  const STAGES = [['prepare', '작업 사본 만들기'], ['design', '시안 연결'], ['interact', '버튼 눌러 보기'], ['ios', '아이폰 사파리 검사'], ['measure', '화면 재기'], ['journey', '사용자 흐름 확인'], ['verify', '재측정과 이전 코드 비교'], ['cause', '원인 파일 찾기'], ['judge', '문제 설명 정리']]
   const LBL = { found: '발견', fixing: '수정 중', verified: '수정 검증됨', combined: '함께 적용으로 해결', failed: '수정 실패', open: '수정 안 함', unmeasured: '측정 안 됨' }
   const sizeLabel = s => String(s || '').replace('x', '×')
 
@@ -169,7 +169,7 @@ window.DqaRun = (() => {
       const refs = []
       if (!R().isWide(v.size)) {
         const des = (manifest().design || {})[v.screen]
-        if (des && des.png) refs.push({ label: 'Figma 시안' + (des.base && des.base !== v.size ? ` (${sizeLabel(des.base)} 기준)` : ''), src: des.png })
+        if (des && des.png) refs.push({ label: (des.figma ? 'Figma 시안' : '시안') + (des.base && des.base !== v.size ? ` (${sizeLabel(des.base)} 기준)` : ''), src: des.png })
         if (fixedSrc && frame.before) refs.push({ label: '수정 전', src: frame.before })
         else if (v.side === 'head') {
           const b = allRows().filter(r => r.side === 'base' && r.screen === v.screen && r.size === v.size && (r.scroll_step || 1) === step && r.shot).pop()
