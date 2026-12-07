@@ -24,6 +24,10 @@
 @media (max-width: 1000px) {
   .rs .cgrid { grid-template-columns: minmax(0, 1fr); }
   .rs .sum { position: static; }
+}
+/* 줄 폭은 창 폭이 아니라 목록 칸 폭으로 정한다. 오른쪽 요약 칸이 있는 1000~1240px 창에서 주소 칸이 8px로 눌리던 것을 막는다. */
+.rs .pairs { container-type: inline-size; }
+@container (max-width: 760px) {
   .rs .pairs > li { grid-template-columns: 64px minmax(0, 1fr); gap: 10px 14px; }
   .rs .pairs > li .ar { display: none; }
   .rs .pairs > li .route, .rs .pairs > li .state { grid-column: 1 / -1; }
