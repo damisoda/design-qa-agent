@@ -227,3 +227,43 @@ export function Bar () { return tabs.map(t => <Item key={t.label} {...t} focused
   const [, inactive] = out.match(/focused \? accent : '(#[0-9A-F]{6})'/)
   for (const v of [active, inactive]) assert.ok(ratio(parseColor(v).rgb, [255, 255, 255]) >= 4.5, v)
 })
+
+test('여러 화면을 묶은 결함은 화면마다 레시피 소스에 닿는 수정안을 골라 한 번에 고친다', (t) => {
+  const root = project(t, {
+    'src/theme/tokens.ts': `export const color = { guardian: '#67AE6E', gray: '#909090' }\n`,
+    'src/navigation/HomeTabs.tsx': `import { color } from '../theme/tokens'
+export default function HomeTabs () {
+  return <Tab.Navigator screenOptions={{ tabBarActiveTintColor: color.guardian, tabBarInactiveTintColor: color.gray }}>
+    <Tab.Screen name="Home" options={{ tabBarLabel: '홈' }} />
+    <Tab.Screen name="Reg" options={{ tabBarLabel: '사전등록' }} />
+  </Tab.Navigator>
+}
+`,
+    'src/components/FlowBar.tsx': `import { Text, StyleSheet } from 'react-native'
+import { color } from '../theme/tokens'
+const items = [{ label: '홈' }, { label: '사전등록' }]
+export default function FlowBar ({ active }) {
+  const accent = color.guardian
+  return items.map(i => <Text key={i.label} style={[styles.label, active === i.label && { color: accent }]}>{i.label}</Text>)
+}
+const styles = StyleSheet.create({ label: { fontSize: 10, color: color.gray } })
+`,
+    'src/screens/Report.tsx': `import FlowBar from '../components/FlowBar'
+export default function Report () { return <FlowBar active="홈" /> }
+`
+  })
+  const el = (label, rgb) => ({ label, style: { color: `rgb(${rgb})`, backgroundColor: 'rgba(0, 0, 0, 0)' } })
+  const d = { id: 'home-A2-x', rule: 'A2', labels: ['홈', '사전등록'], elements: [el('홈', '103, 174, 110'), el('사전등록', '144, 144, 144')],
+    evidence: [{ metric: 'contrast_x100', value: 267, threshold: 450, text: '글자 대비 2.67:1로 기준(4.5:1) 미만(글자 rgb(103, 174, 110), 배경 rgb(255, 255, 255))' },
+      { metric: 'contrast_x100', value: 319, threshold: 450, text: '글자 대비 3.19:1로 기준(4.5:1) 미만(글자 rgb(144, 144, 144), 배경 rgb(255, 255, 255))' }],
+    causes: { candidates: [] } }
+  // 레시피 source_hints는 저장소 뿌리 기준(frontend/...)이어도 된다. Report.tsx는 FlowBar를 import한다
+  const screenHints = { home: ['frontend/src/screens', 'frontend/src/navigation/HomeTabs.tsx'], report: ['frontend/src/screens/Report.tsx'] }
+  const made = colorEdit(d, { srcRoot: root, srcDir: 'src', screenHints }, {})
+  assert.ok(made.proposal, made.reason)
+  assert.deepEqual([...new Set(made.proposal.edits.map(e => e.file))].sort(), ['src/components/FlowBar.tsx', 'src/navigation/HomeTabs.tsx'])
+  assert.equal(made.proposal.edits.length, 4)
+  // 화면 정보가 하나뿐이면 예전처럼 파일 하나 단위로 고친다
+  const single = colorEdit(d, { srcRoot: root, srcDir: 'src', screenHints: { report: screenHints.report } }, {})
+  assert.equal(new Set(single.proposal.edits.map(e => e.file)).size, 1)
+})

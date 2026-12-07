@@ -431,7 +431,7 @@ async function codeAgent (d, ctx) {
       if(needsReplan){msgs.push({role:'user',content:'먼저 replan으로 실패 근거와 바꿀 접근을 정하세요'});continue}
       try{
         // 같은 value를 다시 골라도 시험하지 않은 다음 후보(다른 파일, 다른 자리)를 쓴다
-        const made=require('../code/color-context').colorEdit(d,{srcRoot,srcDir},{mode:a.value,file:a.file,skip:tried})
+        const made=require('../code/color-context').colorEdit(d,{srcRoot,srcDir,screenHints:ctx.screenHints},{mode:a.value,file:a.file,skip:tried})
         if(!made.proposal)throw Error(made.reason)
         const es=made.proposal.edits,key=JSON.stringify(es.map(e=>[e.file,e.range.start,e.replace]))
         if(tried.has(key))throw Error('이미 실패한 동일 색 수정입니다. 다른 value를 고르세요')

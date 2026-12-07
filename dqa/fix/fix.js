@@ -467,11 +467,13 @@ async function fixRun (args, cfg) {
       if (ob && d.elements?.[0]?.other) Object.assign(d.elements[0].other, { cls: ob.cls, tag: ob.tag, pcls: ob.pcls, ancestors: ob.ancestors })
     }
     writeJSON(path.join(fixDir, 'before-defects.json'), before)
+    // 화면마다 레시피가 가리키는 소스 파일. 여러 화면을 묶은 A2 작업에서 화면별 수정 자리를 고르는 데 쓴다
+    const screenHintsFor = screens => Object.fromEntries([...new Set(screens)].map(id => [id, recipes.find(r => r.id === id)?.source_hints || []]))
     const proposals = new Map(targets.map(d => [d.id, d.kind === 'journey' ? [] : [
       ...require('../code/placeholder-context').placeholderContrastEdits(d, { srcRoot, srcDir: repoCfg.src_dir }),
       ...require('../code/form-context').formStructuralEdits(d, { srcRoot, srcDir: repoCfg.src_dir }),
       ...require('../code/keyboard-context').keyboardStructuralEdits(d, { srcRoot, srcDir: repoCfg.src_dir }),
-      ...(d.rule === 'A2' ? require('../code/color-context').colorStructuralEdits(d, { srcRoot, srcDir: repoCfg.src_dir }) : []),
+      ...(d.rule === 'A2' ? require('../code/color-context').colorStructuralEdits(d, { srcRoot, srcDir: repoCfg.src_dir, screenHints: screenHintsFor(targets.filter(x => x.rule === d.rule && x.id.split('-').pop() === d.id.split('-').pop()).map(x => x.screen)) }) : []),
       ...require('./source-edit').svgColorEdits(d,srcRoot), ...ruleEdits(d, srcRoot), ...cssRuleEdits(d, srcRoot), ...require('./struct-edits').structEdits(d, srcRoot, setDecls), ...textEdits(d, srcRoot)]]))
     const { groupTargets, designContracts, finalState, componentUsages } = require('./app-plan')
     const plan = { schema: 1, run_id: runId, status: 'running', policy: 'all-registered-screens', budgets: { tasks: cfg.fix.max_defects, model_steps_per_task: 12, edits_per_task: 3 }, screens: recipes.map(r => r.id), sizes, contracts: designContracts(designs), code_usage: componentUsages(srcRoot, recipes), tasks: require('./app-plan').prioritize(groupTargets(targets, proposals, recipes.map(r => r.id)), targets), started_at: new Date().toISOString() }
@@ -615,7 +617,7 @@ async function fixRun (args, cfg) {
       }
       if (d.judge && d.judge.status === 'ok' && d.judge.verdict !== '결함') { item.skipped = `보고서 에이전트 판정이 "${d.judge.verdict}"라 고치지 않는다`; say(`${d.rule} ${d.labels.slice(0, 2).join(',')}: ${item.skipped}`); save(); continue }
       const sourceRecipe = recipes.find(recipe => recipe.id === d.screen)
-      const r = await codeAgent(d, { cfg, srcRoot, srcDir: repoCfg.src_dir, journeyEvidence: relatedJourneyEvidence(d, before.journeys), images: cfg.ollama.repair_images && d.kind === 'design' ? [m.design?.[d.screen]?.png, d.evidence?.[0]?.shot].filter(Boolean).map(f => path.join(runDir, f)) : [], sourceHints: sourceRecipe?.source_hints || [], sourceWindows: sourceRecipe?.source_windows, tryEdits, say, modelOnly, firstEdits: modelOnly ? [] : proposals.get(d.id), targetIds: task.target_ids, taskTargets: targets.filter(x=>task.target_ids.includes(x.id)).map(x=>({id:x.id,screen:x.screen,rule:x.rule,labels:x.labels,values:x.design?.values})), appContracts: plan.contracts, appSources: plan.code_usage, onModelCall: row => { result.timings.push({ stage: 'model_action', task: task.id, ...row }); checkpoint() }, onObservation: o => { (task.observations ||= []).push({at:new Date().toISOString(),...o}); checkpoint() }, onAction: a => { task.decisions.push({ at: new Date().toISOString(), ...a }); checkpoint() }, llm: llmOk.ok })
+      const r = await codeAgent(d, { cfg, srcRoot, srcDir: repoCfg.src_dir, journeyEvidence: relatedJourneyEvidence(d, before.journeys), images: cfg.ollama.repair_images && d.kind === 'design' ? [m.design?.[d.screen]?.png, d.evidence?.[0]?.shot].filter(Boolean).map(f => path.join(runDir, f)) : [], sourceHints: sourceRecipe?.source_hints || [], screenHints: screenHintsFor(task.affected_screens || [d.screen]), sourceWindows: sourceRecipe?.source_windows, tryEdits, say, modelOnly, firstEdits: modelOnly ? [] : proposals.get(d.id), targetIds: task.target_ids, taskTargets: targets.filter(x=>task.target_ids.includes(x.id)).map(x=>({id:x.id,screen:x.screen,rule:x.rule,labels:x.labels,values:x.design?.values})), appContracts: plan.contracts, appSources: plan.code_usage, onModelCall: row => { result.timings.push({ stage: 'model_action', task: task.id, ...row }); checkpoint() }, onObservation: o => { (task.observations ||= []).push({at:new Date().toISOString(),...o}); checkpoint() }, onAction: a => { task.decisions.push({ at: new Date().toISOString(), ...a }); checkpoint() }, llm: llmOk.ok })
       Object.assign(item, { attempts: r.attempts, trail: r.trail, verified: r.verified })
       task.status = r.verified === null ? 'unresolved' : 'verified'; checkpoint()
     }
