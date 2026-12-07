@@ -941,3 +941,26 @@
 .rs .confirmrow .field { flex: 1; max-width: 320px; text-align: left; }
 .rs textarea.copy { width: 100%; min-height: 160px; font-family: var(--mono); font-size: 12px; border: 1px solid var(--line); border-radius: var(--r1); padding: 8px; }
 .rs .sum .foot .field { text-align: left; }
+
+/* 묶음 회귀검증에서 검사 환경 탓으로 확인하지 못한 사용자 흐름 */
+.rs .sumbar.hasenv { flex-wrap: wrap; }
+.rs .sumbar .info.partial b, .rs .sumbar .info.partial b .ic { color: var(--unm); }
+.rs .sumbar .envnote { flex: 1 0 100%; order: 99; border-top: 1px solid var(--line); padding: 7px 18px 8px; font-size: 12.5px; line-height: 1.5; color: var(--ink-2); max-height: 96px; overflow: auto; }
+.rs .sumbar .envnote b { color: var(--unm); font-weight: 700; }
+.rs .sumbar .envnote ul, .rs .envlist { margin: 4px 0 0; padding-left: 18px; }
+.rs .sumbar .envnote li, .rs .envlist li { margin: 1px 0; }
+
+/* 하나만 적용: 실제 영향 범위 */
+.rs .impact { margin: 12px 0 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--canvas); }
+.rs .impact h3 { margin: 0 0 8px; font-size: 13px; }
+.rs .impact-warn { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; margin-bottom: 10px; border-left: 3px solid var(--dec); background: var(--panel); font-size: 12.5px; line-height: 1.5; }
+.rs .impact-warn .ic { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--dec); }
+.rs .impact-warn p { margin: 0; }
+.rs .impact-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px 16px; margin: 0; }
+.rs .impact-grid dt { font-size: 12px; font-weight: 700; color: var(--ink-2); margin-bottom: 3px; }
+.rs .impact-grid dd { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--ink-2); }
+.rs .impact-grid ul { margin: 0; padding-left: 16px; }
+.rs .impact-grid .m, .rs .impact-grid .mono { overflow-wrap: anywhere; }
+.rs .sharedtag { color: var(--dec); font-weight: 700; }
+.rs .sum .scope { margin: -6px 0 12px; padding: 0 18px; font-size: 12.5px; color: var(--ink-2); line-height: 1.5; }
+.rs .proofbox.partial b, .rs .proofbox.partial > .ic { color: var(--unm); }
