@@ -107,8 +107,16 @@ function discover (dir) {
     }
     calls(ast)
   }
+  // React Navigation 앱: 화면 목록을 읽어 검사 사본에서 열 주소(/dqa-screen/<이름>)를 준다
+  let navigation=null
+  const nativeNav=require('./native-nav')
+  if(nativeNav.usesReactNavigation(dir)) {
+    navigation=nativeNav.discoverNavigation(dir,files)
+    warnings.push(...navigation.warnings)
+    for(const s of navigation.screens) routes.set(s.path,{id:'found-'+hash(s.path),path:s.path,title:s.title,source:s.source,via:'React Navigation 화면',dynamic:false,steps:0,screen_name:s.name,labels:s.labels})
+  }
   if(limited)warnings.push('큰 파일·제외 폴더·탐색 한도를 넘는 파일은 생략했습니다. 목록이 앱 전체를 뜻하지는 않습니다.')
   if(!routes.size)warnings.push('화면 경로를 찾지 못했습니다. 아래에서 직접 경로를 추가할 수 있습니다.')
-  return {screens:[...routes.values()].sort((a,b)=>a.path.localeCompare(b.path)),warnings:[...new Set(warnings)],scanned_files:files.length}
+  return {screens:[...routes.values()].sort((a,b)=>a.path.localeCompare(b.path)),warnings:[...new Set(warnings)],scanned_files:files.length,navigation,demo_env:nativeNav.demoEnv(files)}
 }
 module.exports={discover,routePath,dynamic,hash}
