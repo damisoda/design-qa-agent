@@ -26,7 +26,8 @@ window.DqaApprove = (() => {
     const m = D.m, f = j.fix, B = D.bundle
     const local = !!m.local, repo = m.targets && m.targets.head && m.targets.head.kind === 'repo'
     const vd = v => `<span class="vd ${v}">${Icon(R.VI[v])}${VL[v]}</span>`
-    const itemOf = d => (f.items || []).find(x => x.defect_id === d.id)
+    // 여러 화면을 묶은 작업은 수정을 대표 결함(defect_id)에만 기록한다. 묶인 화면의 결함은 target_ids로 그 수정을 찾는다
+    const itemOf = d => (f.items || []).find(x => x.defect_id === d.id) || (f.items || []).find(x => (x.target_ids || []).includes(d.id) && x.verified != null) || null
     const bundle = D.defects.filter(d => d.verdict === 'verified' || d.verdict === 'combined')
     const single = D.defects.filter(d => d.verdict === 'verified')
     const patchByFile = splitPatch(j.fix_patch)
@@ -153,7 +154,7 @@ window.DqaApprove = (() => {
     const diffCache = {}
     async function loadOneDiff (d) {
       const box = root.querySelector('#onediff .diff, #onediff details > div'); if (!box) return
-      if (!(d.id in diffCache)) diffCache[d.id] = fetch(file(id, `fix/${d.id}.patch`)).then(r => r.ok ? r.text() : '').catch(() => '')
+      if (!(d.id in diffCache)) diffCache[d.id] = fetch(file(id, `fix/${(itemOf(d) || { defect_id: d.id }).defect_id}.patch`)).then(r => r.ok ? r.text() : '').catch(() => '')
       const text = await diffCache[d.id]
       const lines = Object.values(splitPatch(text)).flat()
       const target = root.querySelector('#onediff details > div'); if (target && st.one === d.id) target.innerHTML = lines.length ? diffLines(lines) : '<p class="hint">바뀌는 코드를 찾지 못했습니다.</p>'

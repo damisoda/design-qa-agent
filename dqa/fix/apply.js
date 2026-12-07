@@ -26,12 +26,13 @@ function load (args) {
 // 적용할 수정: --defect가 있으면 그 결함의 검증된 수정, 없으면 함께 적용해 검증된 묶음
 function pick (fx, defect, scripts) {
   if (defect) {
-    const it = fx.items.find((x) => x.defect_id === defect)
+    // 여러 화면을 묶은 작업은 수정을 대표 결함(defect_id) 하나에만 기록한다. 묶인 다른 화면의 결함은 target_ids로 찾는다
+    const it = fx.items.find((x) => x.defect_id === defect) || fx.items.find((x) => (x.target_ids || []).includes(defect) && x.verified !== null && x.verified !== undefined)
     if (!it || it.verified === null || it.verified === undefined) throw new Error(`결함 ${defect}에 검증된 수정이 없다`)
     const attempt = it.attempts[it.verified]
     if (!attempt || attempt.ok !== true || attempt.build_ok !== true || attempt.failed_sizes || (attempt.regress || []).length) throw new Error('결함 수정 검증이 성공하지 않았다')
     assertProjectChecks(attempt.project_checks, scripts)
-    return { edits: attempt.edits, before: it.before_sha1 || {}, label: `결함 ${defect}의 수정` }
+    return { edits: attempt.edits, before: it.before_sha1 || {}, label: it.defect_id === defect ? `결함 ${defect}의 수정` : `결함 ${defect}의 수정(화면 ${(it.target_ids || []).length}곳을 함께 고친 ${it.defect_id}의 수정)` }
   }
   const c = assertVerifiedCombined(fx.combined)
   assertProjectChecks(c.project_checks, scripts)
@@ -82,4 +83,4 @@ function undo (args, runDir, project) {
   return { undone: true }
 }
 
-module.exports = { applyFix, CONFIRM, CONFIRM_UNDO }
+module.exports = { pick, applyFix, CONFIRM, CONFIRM_UNDO }
