@@ -350,6 +350,13 @@ async function check (args, cfg) {
       defects = k.kept; m.keyboard.handled.push(...k.handled)
       if (k.handled.length) run.event('cause', `키보드 처리 코드가 있어 K2 판정에서 뺀 항목 ${k.handled.length}건`)
     }
+    // R2 중 adjustsFontSizeToFit 글자: 기기에서는 글자를 줄여 맞추므로 웹 화면의 말줄임은 결함에서 뺀다(보고서에 따로 적는다)
+    if (defects.some((d) => d.rule === 'R2')) {
+      const { filterNativeShrink } = require('./native-shrink')
+      const ns = filterNativeShrink(defects, t.head.src)
+      defects = ns.kept; m.native_shrink = ns.shrunk
+      if (ns.shrunk.length) run.event('cause', `기기에서 글자를 줄여 맞추는(adjustsFontSizeToFit) 잘림 ${ns.shrunk.length}건을 판정에서 뺌`)
+    }
     // S1(화면 상태 다름): 데이터·API 상태 차이인지 코드 결함인지 로컬 모델이 근거를 들어 판단한다(검사만 할 때도, --llm off와 별개)
     const states = defects.filter((d) => d.rule === 'S1' && d.state && !d.accepted)
     if (states.length && cfg.state_judge?.enabled !== false) {

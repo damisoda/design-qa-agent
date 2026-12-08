@@ -94,6 +94,7 @@ function reportMd (m, defects, resolved, codeFindings) {
   L.push(`- 수치·진단·원인 후보는 모두 코드가 만들었다. LLM은 결함인지 의도된 디자인인지 분류하고 한눈 요약만 쓴다. 답에 측정 사실에 없는 숫자가 나오면 버린다.`)
   L.push(`- 수정은 코드 에이전트가 한다(dqa fix): 규칙 수정안 → 코드 읽기·검색·수정 루프, 사본에 적용해 다시 빌드·재측정해서 통과한 것만 패치로 낸다.`)
   L.push(`- 신뢰도는 코드가 계산한다(재현된 크기 수, 재측정 일치, 원인 후보 점수).`)
+  for (const h of m.native_shrink || []) L.push(`- 잘림(R2) 판정에서 뺌: ${h.screen} ${h.labels.slice(0, 2).join(', ')} — \`${h.source.file}:${h.source.line}\`의 adjustsFontSizeToFit로 기기에서는 글자를 줄여 한 줄에 맞춘다(웹 화면에서만 잘림)`)
   if (m.keyboard) L.push(`- 키보드 가림(K2): ${m.keyboard.active ? `켬(${m.keyboard.reason}). 크롬에는 화면 키보드가 없어 높이는 기기 표의 값이고, 실제 기기 확인을 대신하지 않는다.` : `끔(${m.keyboard.reason}).`}`)
   for (const h of (m.keyboard && m.keyboard.handled) || []) L.push(`  - 판정에서 뺌: ${h.screen} ${h.labels.slice(0, 2).join(', ')} — \`${h.handling.file}\`에 ${h.handling.name}가 있고, 화면을 키보드만큼 줄인 흉내에서는 가리지 않는다`)
   return L.join('\n')

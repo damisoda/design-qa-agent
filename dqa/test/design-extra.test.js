@@ -25,6 +25,7 @@ test('시안에 있는 버튼, 기호 아이콘 버튼, 시안 밖 버튼, 짝�
   assert.deepStrictEqual(x1(dom()), [])
   assert.deepStrictEqual(x1(dom([], [btn(6, '×', 12)])), [])
   assert.deepStrictEqual(x1(dom([], [btn(6, '화면 목록', 900)])), [])
+  assert.deepStrictEqual(x1(dom([], [btn(6, '닫기', 0, { box: B(0, 0, 375, 812) })])), [], '화면을 덮는 배경 막(눌러서 닫기)은 새 버튼이 아니다')
   const few = { ...spec, nodes: spec.nodes.slice(0, 2) }
   assert.deepStrictEqual(x1(dom([], [btn(6, '화면 목록', 12)]), few), [])
 })

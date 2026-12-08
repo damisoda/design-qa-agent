@@ -43,7 +43,7 @@ function toSpec (dom, { title, w, h, file, bg }) {
     const label = dropTemplate(b.button ? (b.buttonText || b.label) : b.label)
     nodes.set(b.i, { id: `b${b.i}`, name: b.button ? `Button ${label.slice(0, 24)}`.trim() : (label ? label.slice(0, 24) : b.tag), type: b.bgimg ? 'IMAGE' : 'FRAME',
       x: R(b.box.left), y: R(b.box.top), w: R(b.box.width), h: R(b.box.height),
-      ...(fill ? { fill } : {}), ...(b.border ? { stroke: { width: b.border.w, hex: b.border.color } } : {}), radius: b.radius || 0, anc: b.anc || [] })
+      ...(fill ? { fill } : {}), ...(b.border ? { stroke: { width: b.border.w, hex: b.border.color } } : {}), radius: b.radius || 0, ...(b.drawn ? { drawn: true } : {}), anc: b.anc || [] })
   }
   for (const g of dom.imgs || []) {
     if (!inFrame(g.box) || nodes.has(g.i)) continue

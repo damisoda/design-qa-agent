@@ -260,8 +260,12 @@ function * compareSteps (spec, dom, alt, opt = {}, tall = null) {
       add('D2','fill_diff',cdist(visibleFill,best.b.fill),TOL.color,`배경색(합성 후): 시안 ${visibleFill}, 구현 ${best.b.fill}`,unit,{design_value:visibleFill,impl_value:best.b.fill,prop:'background-color',token:n.fill.token||tokenOf(n.fill.hex)})
     // 채움도 테두리도 없는 노드의 모서리는 보이지 않는다(그림 노드는 사진 모서리라 본다)
     if (n.type !== 'VECTOR' && (n.type !== 'TEXT' || n.radius) && (paints(n) || n.stroke || n.type === 'IMAGE')) {
+      // 모서리 반지름이 짧은 변의 절반을 넘으면 똑같은 알약 모양이다(27과 29가 54px 높이에서 같은 모양).
+      // 손으로 그린 SVG 윤곽(drawn) 노드는 CSS 반지름이 모양을 뜻하지 않아 보지 않는다
+      const pill = (r, w, h) => Math.min(r || 0, Math.min(w || Infinity, h || Infinity) / 2)
       const rd = n.radius || 0
-      if (Math.abs(rd - best.b.radius) >= TOL.radius) add('D5', 'radius_diff', Math.abs(rd - best.b.radius), TOL.radius, `모서리: 시안 ${rd}px, 구현 ${R(best.b.radius)}px`, unit, { design_value: rd, impl_value: best.b.radius, prop: 'border-radius' })
+      const bb = best.b.box || {}
+      if (!n.drawn && Math.abs(pill(rd, n.w, n.h) - pill(best.b.radius, bb.width, bb.height)) >= TOL.radius) add('D5', 'radius_diff', Math.abs(rd - best.b.radius), TOL.radius, `모서리: 시안 ${rd}px, 구현 ${R(best.b.radius)}px`, unit, { design_value: rd, impl_value: best.b.radius, prop: 'border-radius' })
     }
     if (n.stroke && n.stroke.width) {
       const bw = best.b.border ? best.b.border.w : 0
@@ -329,6 +333,8 @@ function * compareSteps (spec, dom, alt, opt = {}, tall = null) {
       if (dom.boxes.some(o => o.ph && (o.i === b.i || (o.anc || []).includes(b.i)))) continue
       const sb = shift(b.box, ox, oy)
       if ((frameH && sb.top >= frameH) || (frameW && (sb.right <= 0 || sb.left >= frameW))) continue
+      // 화면을 거의 덮는 버튼은 시트·모달 뒤의 배경 막(눌러서 닫기)이지 새 버튼이 아니다
+      if (frameW && frameH && sb.width >= frameW * 0.8 && sb.height >= frameH * 0.8) continue
       extras.push({ b, label })
     }
     for (const { b, label } of extras) {
