@@ -85,3 +85,8 @@
 /* 저장소 이름은 다 보이게 두고, 긴 PR 제목 쪽을 줄인다 */
 .rs .lr-connect .got b { flex: none; max-width: 60%; }
 .rs .lr-connect .got .m { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+.rs .lr-pickbox { margin: 0 0 10px; }
+.rs .lr-pickall { display: flex; gap: 10px; margin: 6px 0 4px; }
+.rs .lr-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 10px; max-height: 220px; overflow: auto; }
+.rs .lr-pick .chk { font-size: 12.5px; }

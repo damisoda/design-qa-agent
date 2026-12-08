@@ -390,5 +390,19 @@
       "authority": "implemented-rule"
     },
     "text": "이동했지만 빈 화면 blank page navigation 404\n실제 누르기 후 이동한 페이지의 주소·내용·오류를 관측한다. 이동 목적지의 시안 일치 여부는 별도의 I4 검사이며, 링크 이름만으로 정상 목적지를 추정하지 않는다.\nSOURCE: dqa/measure/inpage.js; dqa/measure/cluster.js; dqa/design/compare.js; dqa/interact/probe.js\n현재 실행 코드의 규칙 의미가 과거 문서와 다르면 현재 구현·실제 Figma 값을 따른다. 수치 기준은 검색 문서가 새로 정하지 않는다."
+  },
+  {
+    "id": "K25-001",
+    "kb": "docs",
+    "title": "S1 웹 측정 기준",
+    "meta": {
+      "platform": "web",
+      "kind": "rule",
+      "rule": "S1",
+      "scope": "generic",
+      "version": "2026-12-08",
+      "authority": "implemented-rule"
+    },
+    "text": "화면 상태 다름 screen state mismatch login loading permission\n시안 글자의 절반 넘게 구현에 없으면 요소별 빠짐 대신 화면이 시안과 다른 상태(로그인 전, 불러오는 중, 데이터 없음, 권한 요청)로 열렸다고 한 건으로 알린다. 코드 결함으로 단정하지 않고 검사 준비 단계(.dqa.json prepare)나 예시 데이터를 맞춘 뒤 다시 잰다. 자동 수정 대상이 아니다.\nSOURCE: dqa/design/compare.js; dqa/fix/fix.js\n현재 실행 코드의 규칙 의미가 과거 문서와 다르면 현재 구현·실제 Figma 값을 따른다. 수치 기준은 검색 문서가 새로 정하지 않는다."
   }
 ]

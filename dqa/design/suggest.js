@@ -152,6 +152,7 @@ function brief (d, { title, vars } = {}) {
   if (tw) lines.push(`- 제안 클래스(Tailwind): ${tw.join(' · ')}`)
   else if (css.length && sel && !fontMissing) lines.push(`- 제안 CSS: \`${sel} { ${css[0][0].replace(/;/g, '; ')} }\`${css.length > 1 ? ` (안 되면 \`${css[1][0].replace(/;/g, '; ')}\`)` : ''}`)
   if (d.kind === 'design' && ['L1', 'L2'].includes(d.rule)) lines.push('- 방향: 위 숫자만큼 여백(margin·gap·padding)을 맞춘다. 어느 쪽 여백인지는 소스에서 확인한다')
+  if (d.kind === 'design' && d.rule === 'S1') lines.push('- 방향: 코드 결함이 아니라 검사 준비 문제일 수 있다. 시안과 같은 로그인·데이터·권한 상태로 화면을 연 뒤 다시 잰다(.dqa.json의 prepare)')
   if (d.kind === 'design' && d.rule === 'M1') lines.push('- 방향: 시안에 있는 이 글자가 화면에 없다. 빠진 요소인지, 조건부로 숨겨졌는지 확인한다')
   if (d.kind === 'design' && d.rule === 'M2') lines.push('- 방향: 시안의 그림이 그 자리에 없다. 그림 파일 경로·불러오기 실패·조건부 렌더링을 확인한다')
   if (d.kind === 'design' && (d.design.values || []).some((v) => v.font_kind === 'missing')) lines.push('- 방향: 시안 글꼴 파일을 불러오지 않아 대체 글꼴로 그려진다. @font-face나 <link>로 글꼴을 불러온다(글꼴 이름만 적으면 설치된 컴퓨터에서만 보인다)')

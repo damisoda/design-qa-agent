@@ -49,7 +49,7 @@ async function main () {
     process.exitCode = await require('./core/recipe_test').recipeTest(args, cfg)
   } else if (cmd === 'fix') {
     const r = await require('./fix/fix').fixRun(args, cfg)
-    process.exitCode = r.summary && r.summary.verified ? 0 : 1
+    process.exitCode = r.baseline || (r.summary && r.summary.verified) ? 0 : 1
   } else if (cmd === 'pr') {
     const r = await require('./fix/pr').makePr(args, cfg)
     console.log(JSON.stringify({ branch: r.branch, base: r.base, commit: r.commit, checks: r.checks, pushed: r.pushed, url: r.url || null }, null, 1))

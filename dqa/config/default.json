@@ -144,6 +144,7 @@
     "parallel_validation": true,
     "compact_source_context": true,
     "fail_fast_overflow": true,
-    "reuse_static_validation": true
+    "reuse_static_validation": true,
+    "prewarm_baseline": true
   }
 }

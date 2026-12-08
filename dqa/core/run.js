@@ -124,15 +124,21 @@ async function check (args, cfg) {
     progress.state.stages.ios = { status: args.device === 'ios' ? 'pending' : 'skipped', message: args.device === 'ios' ? '' : '아이폰 사파리 검사 꺼짐' }
     save()
     await stage('measure', async () => {
+      // 화면마다 따로 연 브라우저 맥락에서 재므로 여러 화면을 동시에 잰다(크기 동시 측정과 합쳐 cfg.concurrency를 넘지 않게). 결과 순서는 화면 순서 그대로
+      const perScreen = Math.max(1, ...recipes.map((r) => sizesBy.get(r.id).length))
+      const screensAtOnce = Math.max(1, Math.floor((cfg.concurrency || 3) / perScreen))
       for (const [side, tg] of sides) {
-        for (const r of recipes) {
+        const all = await pool(recipes, screensAtOnce, async (r) => {
           const rr = { ...r, start: tg.start && tg.start !== '/' ? { path: tg.start } : r.start }
           // --scroll none: 첫 화면 한 장만 잰다(기준선 B1용)
           if (args.scroll === 'none') rr.scan = { ...(rr.scan || {}), scroll: 'none' }
-          const res = await sweep(browser, { origin: tg.origin, recipe: rr, sizes: sizesBy.get(r.id), side, run, cfg: { ...cfg, observe_ui: !!t.base } })
+          return sweep(browser, { origin: tg.origin, recipe: rr, sizes: sizesBy.get(r.id), side, run, cfg: { ...cfg, observe_ui: !!t.base } })
+        })
+        recipes.forEach((r, k) => {
+          const res = all[k]
           for (const x of res.filter((x) => !x.ok)) m.failures.push({ side, screen: r.id, size: `${x.w}x${x.h}`, error: x.error, fail_shot: x.fail_shot || null })
           measured[side].push({ recipe: r, res, ref: tg.ref })
-        }
+        })
       }
     })
     // 시안 비교: 시안이 있는 화면은 시안 프레임 크기로 한 번 더 열어 값(색·글자·간격·정렬·크기 방식·문구)을 비교한다
@@ -145,16 +151,26 @@ async function check (args, cfg) {
         const { designPass } = require('../design/pass')
         m.design_summary = {}
         for (const [side, tg] of sides) {
-          for (const r of recipes) {
-            const dz = m.design[r.id]; if (!dz) continue
-            const spec = readJSON(run.file(dz.json), null); if (!spec) continue
+          // 시안 비교도 화면마다 따로 열리므로 동시에 돌리고, 결과는 화면 순서대로 반영한다
+          const outs = await pool(recipes, Math.max(1, cfg.concurrency || 3), async (r) => {
+            const dz = m.design[r.id]; if (!dz) return null
+            const spec = readJSON(run.file(dz.json), null); if (!spec) return null
             const rr = { ...r, start: tg.start && tg.start !== '/' ? { path: tg.start } : r.start }
             const widest = Math.max(...sizesBy.get(r.id).map((x) => x[0]))
             try {
               const out = await designPass(browser, { origin: tg.origin, recipe: rr, spec, side, ref: tg.ref, run, cfg, altWidth: widest })
-              designDs[side].push(...out.defects.map((d) => ({ ...d, screen_title: r.title })))
+              // 화면 하나가 끝날 때마다 실시간 화면에 바로 알린다
               if (side === 'head') { m.design_summary[r.id] = out.summary; early.design.push(...out.defects); publish() }
               progress.preview({ phase: 'design', side, screen: r.id, title: r.title, size: out.summary.base, shot: out.shot, label: '시안 값 비교 완료' })
+              return { out }
+            } catch (e) { return { error: e } }
+          })
+          for (const [k, r] of recipes.entries()) {
+            const got = outs[k]; if (!got) continue
+            try {
+              if (got.error) throw got.error
+              const out = got.out
+              designDs[side].push(...out.defects.map((d) => ({ ...d, screen_title: r.title })))
               // 시안 크기가 측정 크기에 없으면 크기 목록과 캡처 색인에 넣는다(검토 화면에서 고를 수 있게)
               if (out.size && !m.sizes.some((x) => x[0] === out.size[0] && x[1] === out.size[1])) { m.sizes.push(out.size); (m.design_sizes = m.design_sizes || []).push(out.size) }
               if (out.shot) measured[side].push({ recipe: r, res: [{ ok: true, w: out.size[0], h: out.size[1], design_only: true, issues: [], lines: [], steps: [{ y: 0, shot: out.shot }] }], ref: tg.ref, design_only: true })
@@ -278,20 +294,22 @@ async function check (args, cfg) {
 
     // 재측정: 결함이 가장 많이 나온 크기 하나를 다시 열어 같은 규칙·요소가 또 나오는지 본다
     await stage('verify', async () => {
-      for (const { recipe, res } of measured.head.filter((x) => !x.design_only)) {
+      // 화면마다 따로 여는 재측정이라 동시에 돌린다. 매번 바뀌는 글자(초대 코드)는 요소 경로로도 같은 요소를 찾는다
+      await pool(measured.head.filter((x) => !x.design_only), Math.max(1, cfg.concurrency || 3), async ({ recipe, res }) => {
         const mine = defects.filter((d) => d.screen === recipe.id && d.rule !== 'R5' && !d.kind)
-        if (!mine.length) continue
+        if (!mine.length) return
         const best = res.filter((x) => x.ok).sort((a, b) => b.issues.length - a.issues.length)[0]
-        if (!best) continue
+        if (!best) return
         const tg = t.head
         const rr = { ...recipe, start: tg.start && tg.start !== '/' ? { path: tg.start } : recipe.start }
         const again = await measureOne(browser, { origin: tg.origin, recipe: rr, width: best.w, height: best.h, side: 'verify', run, cfg, shots: false })
         for (const d of mine) {
           if (!d.widths.some((w) => w.w === best.w && w.h === best.h)) continue
-          d.remeasured = again.ok && again.issues.some((it) => it.rule === d.rule && d.fps.includes(it.el.fp))
+          const paths = (d.elements || []).map((e) => e && e.path).filter(Boolean)
+          d.remeasured = again.ok && again.issues.some((it) => it.rule === d.rule && (d.fps.includes(it.el.fp) || (it.el.path && paths.includes(it.el.path))))
         }
         run.event('verify', `${recipe.id} ${best.w}x${best.h} 재측정: ${mine.filter((d) => d.remeasured === true).length}/${mine.filter((d) => d.remeasured !== undefined).length} 일치`)
-      }
+      })
     })
 
     if (t.base && !m.failures.length) { resolved = compare(baseDefects, defects).resolved }
@@ -331,6 +349,28 @@ async function check (args, cfg) {
       const k = filterKeyboardHandled(defects, t.head.src)
       defects = k.kept; m.keyboard.handled.push(...k.handled)
       if (k.handled.length) run.event('cause', `키보드 처리 코드가 있어 K2 판정에서 뺀 항목 ${k.handled.length}건`)
+    }
+    // R2 중 adjustsFontSizeToFit 글자: 기기에서는 글자를 줄여 맞추므로 웹 화면의 말줄임은 결함에서 뺀다(보고서에 따로 적는다)
+    if (defects.some((d) => d.rule === 'R2')) {
+      const { filterNativeShrink } = require('./native-shrink')
+      const ns = filterNativeShrink(defects, t.head.src)
+      defects = ns.kept; m.native_shrink = ns.shrunk
+      if (ns.shrunk.length) run.event('cause', `기기에서 글자를 줄여 맞추는(adjustsFontSizeToFit) 잘림 ${ns.shrunk.length}건을 판정에서 뺌`)
+    }
+    // S1(화면 상태 다름): 데이터·API 상태 차이인지 코드 결함인지 로컬 모델이 근거를 들어 판단한다(검사만 할 때도, --llm off와 별개)
+    const states = defects.filter((d) => d.rule === 'S1' && d.state && !d.accepted)
+    if (states.length && cfg.state_judge?.enabled !== false) {
+      const pf = await preflight(cfg)
+      if (!pf.ok) { for (const d of states) d.state_judgment = { status: 'skipped', verdict: 'unclear', label: '판단 보류', reason: `모델을 부르지 못함: ${pf.reason}` }; run.event('cause', `화면 상태 판단 건너뜀: ${pf.reason}`) }
+      else {
+        const { judgeState } = require('../judge/state-judge')
+        const { askJSON } = require('../judge/ollama')
+        run.event('cause', `화면 상태 ${states.length}건을 모델(${cfg.ollama.model})이 판단합니다`)
+        for (const d of states) {
+          try { d.state_judgment = await judgeState(d, { cfg, srcRoot: t.head.src, ask: askJSON }) } catch (e) { d.state_judgment = { status: 'fallback', verdict: 'unclear', label: '판단 보류', reason: `호출 실패: ${e.message}` } }
+          run.event('cause', `${d.screen_title || d.screen}: 모델 판단 ${d.state_judgment.label}${d.state_judgment.evidence ? ` · 근거 "${d.state_judgment.evidence}"` : ''} (${((d.state_judgment.ms || 0) / 1000).toFixed(1)}초)`)
+        }
+      }
     }
     for (const d of defects) d.confidence = confidence(d)
     writeJSON(run.file('defects.json'), defects)

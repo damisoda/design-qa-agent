@@ -60,13 +60,29 @@ function listRuns () {
   return fs.readdirSync(RUNS).filter((n) => fs.existsSync(path.join(RUNS, n, 'manifest.json')) && !n.includes('recipe-test')).sort().reverse().slice(0, 60).map(runSummary).filter(Boolean)
 }
 
+// PR 링크로 시작한 검사는 서버가 아니라 별도 작업 프로세스가 돌린다. 그 프로세스가 살아 있고 상태가 진행 중이면 진행 중으로 본다
+const LINKED_ACTIVE = new Set(['queued', 'preparing', 'comparing', 'publishing'])
+const linkedSeen = new Map()
+function linkedRunning (id) {
+  if (!id || !/^[\w.-]+$/.test(id)) return false
+  const hit = linkedSeen.get(id); if (hit && Date.now() - hit.at < 1000) return hit.on
+  let on = false
+  const job = readJSON(path.join(RUNS, id, 'linked-review.json'), null)
+  if (job && LINKED_ACTIVE.has(job.state)) {
+    const pid = readJSON(path.join(RUNS, id, 'linked-worker.json'), {}).pid
+    try { if (pid) { process.kill(pid, 0); on = true } } catch (e) { on = e.code === 'EPERM' }
+  }
+  linkedSeen.set(id, { at: Date.now(), on })
+  return on
+}
+
 function historyRuns () {
   if (!fs.existsSync(RUNS)) return []
   const report = require('./final-report')
   return fs.readdirSync(RUNS, { withFileTypes: true })
     .filter(entry => entry.isDirectory() && !entry.name.includes('recipe-test'))
     .map(({ name }) => report.history(path.join(RUNS, name), {
-      running: current?.id === name || webJob?.id === name, legacyJob: current?.id === name ? current.kind : null
+      running: current?.id === name || webJob?.id === name || linkedRunning(name), legacyJob: current?.id === name ? current.kind : null
     }))
     .filter(Boolean).sort((a, b) => Date.parse(b.started) - Date.parse(a.started)).slice(0, 60)
 }
@@ -388,6 +404,8 @@ function startWebFix (body, cfg) {
   if (fs.existsSync(path.join(dir, 'fix', 'fixes.json'))) throw Object.assign(new Error('이 검사에는 이미 수정과 검증 기록이 있습니다. 다시 고치면 그 기록을 덮어쓰므로, 새로 검사한 뒤 고쳐 주세요.'), { code: 409 })
   const token = randomUUID()
   const args = ['fix', '--run', id, '--llm', body.llm === 'off' ? 'off' : 'auto', ...(body.defect ? ['--defect', body.defect] : []), ...(body.repair_mode === 'model-only' ? ['--repair-mode','model-only'] : [])]
+  // Dify로 검사한 실행은 수정도 Dify로만(없으면 멈춘다). 그 밖의 실행(PR 링크·로컬 검사)은 web_engine이 'dify'가 아니면 이 컴퓨터의 CLI 수정으로 돌린다
+  if ((cfg.web_engine || 'local') !== 'dify' && readJSON(path.join(dir, 'pipeline.json'), {}).source !== 'dify') { fs.rmSync(path.join(dir, 'task_error.json'), { force: true }); startCheck(args, id); return id }
   const job = { id, token, kind: 'fix', args, body: { ...body, llm: 'off' }, started: false, pipeline: null }
   webJob = job
   fs.rmSync(path.join(dir, 'task_error.json'), { force: true })
@@ -453,7 +471,7 @@ async function handle (req, res, cfg) {
     if (reportRoute) {
       const [, id] = reportRoute
       const dir = safeRunDir(id)
-      const running = current?.id === id || webJob?.id === id
+      const running = current?.id === id || webJob?.id === id || linkedRunning(id)
       const download = u.searchParams.get('download') === '1'
       const standalone = download || hosted
       const report = require('./final-report')
@@ -501,13 +519,13 @@ async function handle (req, res, cfg) {
               for (const line of lines) { try { emit('inspect', JSON.parse(line)) } catch (e) {} }
             }
           }
-          if (!((current && current.id === m[1]) || (webJob && webJob.id === m[1]))) { emit('complete', {}); clearInterval(poll); res.end() }
+          if (!((current && current.id === m[1]) || (webJob && webJob.id === m[1]) || linkedRunning(m[1]))) { emit('complete', {}); clearInterval(poll); res.end() }
         }
         const poll = setInterval(tick, 100); req.on('close', () => { closed = true; clearInterval(poll) }); tick()
         return
       }
-      if (m[3] === 'live') return send(res, 200, { running: !!((current && current.id === m[1]) || (webJob && webJob.id === m[1])), progress: readJSON(path.join(dir, 'progress.json'), null), pipeline: readJSON(path.join(dir, 'pipeline.json'), null), manifest: readJSON(path.join(dir, 'manifest.json'), {}), defects: readJSON(path.join(dir, 'defects.json'), readJSON(path.join(dir, 'preview.json'), {}).defects || []), provisional: !fs.existsSync(path.join(dir, 'summary.json')), events: fs.existsSync(path.join(dir, 'events.jsonl')) ? fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).flatMap(l => { try { return [JSON.parse(l)] } catch (e) { return [] } }) : [] })
-      if (m[3] === 'events') { const f = path.join(dir, 'events.jsonl'); const lines = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []; return send(res, 200, { running: !!((current && current.id === m[1]) || (webJob && webJob.id === m[1])), events: lines }) }
+      if (m[3] === 'live') return send(res, 200, { running: !!((current && current.id === m[1]) || (webJob && webJob.id === m[1]) || linkedRunning(m[1])), progress: readJSON(path.join(dir, 'progress.json'), null), pipeline: readJSON(path.join(dir, 'pipeline.json'), null), manifest: readJSON(path.join(dir, 'manifest.json'), {}), defects: readJSON(path.join(dir, 'defects.json'), readJSON(path.join(dir, 'preview.json'), {}).defects || []), provisional: !fs.existsSync(path.join(dir, 'summary.json')), events: fs.existsSync(path.join(dir, 'events.jsonl')) ? fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).flatMap(l => { try { return [JSON.parse(l)] } catch (e) { return [] } }) : [] })
+      if (m[3] === 'events') { const f = path.join(dir, 'events.jsonl'); const lines = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []; return send(res, 200, { running: !!((current && current.id === m[1]) || (webJob && webJob.id === m[1]) || linkedRunning(m[1])), events: lines }) }
       if (m[3] === 'file') { const f = path.join(dir, path.normalize(decodeURIComponent(m[4] || ''))); if (!f.startsWith(dir + path.sep)) return send(res, 403, {}); return sendFile(res, f) }
       const fixAll = path.join(dir, 'fix', 'fix_all.patch')
       const fixRecord = readJSON(path.join(dir, 'fix', 'fixes.json'), null)
@@ -516,7 +534,7 @@ async function handle (req, res, cfg) {
         fix: fixRecord, comparison: readJSON(path.join(dir, 'fix/comparison.json'), null), failures: readJSON(path.join(dir, 'manifest.json'), {}).failures,
         isAccepted: d => acceptList.some(a => a.screen === d.screen && a.rule === d.rule && (a.fps || []).some(f => (d.fps || []).includes(f)))
       })
-      return send(res, 200, { job: current && current.id === m[1] ? current.kind : webJob && webJob.id === m[1] ? webJob.kind || 'check' : null, running: !!((current && current.id === m[1]) || (webJob && webJob.id === m[1])), manifest: { ...attachDesign(dir, cfg), pipeline: readJSON(path.join(dir, 'pipeline.json'), null) }, defects: statusView.defects, fix_bundle: statusView.bundle, diff: readJSON(path.join(dir, 'diff.json'), { resolved: [] }), code_findings: readJSON(path.join(dir, 'code_findings.json'), []), pr_comment: fs.existsSync(path.join(dir, 'pr_comment.md')) ? fs.readFileSync(path.join(dir, 'pr_comment.md'), 'utf8') : '', shots: readJSON(path.join(dir, 'shots.json'), {}), fix: readJSON(path.join(dir, 'fix', 'fixes.json'), null), fix_pipeline: readJSON(path.join(dir, 'fix/pipeline.json'), null), fix_comparison: readJSON(path.join(dir, 'fix/comparison.json'), null), fix_patch: fs.existsSync(fixAll) ? fs.readFileSync(fixAll, 'utf8') : '', pr: readJSON(path.join(dir, 'fix', 'pr.json'), null), apply: readJSON(path.join(dir, 'fix', 'apply.json'), null), task_error: readJSON(path.join(dir, 'task_error.json'), null), fixable: (() => { try { return require('../fix/fix').fixability(readJSON(path.join(dir, 'manifest.json'), {}), cfg) } catch (e) { return { ok: true } } })(), pr_body: fs.existsSync(path.join(dir, 'fix', 'pr_body.md')) ? fs.readFileSync(path.join(dir, 'fix', 'pr_body.md'), 'utf8') : '' })
+      return send(res, 200, { job: current && current.id === m[1] ? current.kind : webJob && webJob.id === m[1] ? webJob.kind || 'check' : null, running: !!((current && current.id === m[1]) || (webJob && webJob.id === m[1]) || linkedRunning(m[1])), manifest: { ...attachDesign(dir, cfg), pipeline: readJSON(path.join(dir, 'pipeline.json'), null) }, defects: statusView.defects, fix_bundle: statusView.bundle, diff: readJSON(path.join(dir, 'diff.json'), { resolved: [] }), code_findings: readJSON(path.join(dir, 'code_findings.json'), []), pr_comment: fs.existsSync(path.join(dir, 'pr_comment.md')) ? fs.readFileSync(path.join(dir, 'pr_comment.md'), 'utf8') : '', shots: readJSON(path.join(dir, 'shots.json'), {}), fix: readJSON(path.join(dir, 'fix', 'fixes.json'), null), fix_pipeline: readJSON(path.join(dir, 'fix/pipeline.json'), null), fix_comparison: readJSON(path.join(dir, 'fix/comparison.json'), null), fix_patch: fs.existsSync(fixAll) ? fs.readFileSync(fixAll, 'utf8') : '', pr: readJSON(path.join(dir, 'fix', 'pr.json'), null), apply: readJSON(path.join(dir, 'fix', 'apply.json'), null), task_error: readJSON(path.join(dir, 'task_error.json'), null), fixable: (() => { try { return require('../fix/fix').fixability(readJSON(path.join(dir, 'manifest.json'), {}), cfg) } catch (e) { return { ok: true } } })(), pr_body: fs.existsSync(path.join(dir, 'fix', 'pr_body.md')) ? fs.readFileSync(path.join(dir, 'fix', 'pr_body.md'), 'utf8') : '' })
     }
     return send(res, 404, { ok: false, error: '없는 경로' })
   }

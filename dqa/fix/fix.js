@@ -280,13 +280,15 @@ async function measureBuild (browser, distDir, recipes, sizes, run, cfg, side, d
     : await serveDist(distDir)
   try {
     const out = []; out.measurements = []; out.interactions = []; out.designs = {}; out.journeys = []
-    for (const r of recipes) {
+    // 화면마다 따로 연 맥락에서 재므로 여러 화면을 동시에 다시 잰다(수정 검증 시간 단축). 결과는 화면 순서대로 합친다
+    const perRecipe = await pool(recipes, cfg.performance?.parallel_validation ? Math.max(1, cfg.concurrency || 3) : 1, async (r) => {
+      const part = []; part.measurements = []; part.interactions = []; part.designs = {}; part.failed = 0
       const screenSizes = sizesBy?.[r.id] || sizes
       const res = await sweep(browser, { origin: s.origin, recipe: r, sizes: screenSizes, side, run, cfg })
-      out.measurements.push(...res)
+      part.measurements.push(...res)
       const ds = buildDefects(res, { screen: r.id, side, ref: side })
-      out.push(...ds, ...crossWidth(res, ds, { screen: r.id, side, ref: side }))
-      if (res.some((x) => !x.ok)) out.failed = (out.failed || 0) + res.filter((x) => !x.ok).length
+      part.push(...ds, ...crossWidth(res, ds, { screen: r.id, side, ref: side }))
+      if (res.some((x) => !x.ok)) part.failed += res.filter((x) => !x.ok).length
       // 시안이 있던 화면은 시안 비교도 다시 한다(시안 결함의 수정 확인, 규칙 수정이 시안과 멀어지게 했는지 확인)
       const checks = []
       if (designs && designs[r.id]) {
@@ -303,16 +305,18 @@ async function measureBuild (browser, distDir, recipes, sizes, run, cfg, side, d
           return { defects: ip.defects, interaction: { screen: r.id, size: previous.size, clicked: ip.counters.clicked, defects: ip.defects.length, prototype_matched: ip.counters.prototype_matched, actions: ip.results.filter(x => !x.skip).map(x => ({ label: x.label, path: x.path, landing: x.landing?.url, verdict: x.verdict || null, prototype: x.prototype_check?.status, after_shot: x.after_shot || null })) } }
         })
       }
-      // Independent contexts share one browser/server; collect in input order and retain failures.
-      const checked = await pool(checks, cfg.performance?.parallel_validation ? Math.max(1, Math.min(3, cfg.concurrency || 1)) : 1, async fn => {
-        try { return await fn() } catch (e) { return { failed: true } }
-      })
-      for (const check of checked) {
-        if (check.failed) { out.failed = (out.failed || 0) + 1; continue }
-        out.push(...check.defects)
-        if (check.design) out.designs[r.id] = check.design
-        if (check.interaction) out.interactions.push(check.interaction)
+      for (const fn of checks) {
+        let check; try { check = await fn() } catch (e) { check = { failed: true } }
+        if (check.failed) { part.failed += 1; continue }
+        part.push(...check.defects)
+        if (check.design) part.designs[r.id] = check.design
+        if (check.interaction) part.interactions.push(check.interaction)
       }
+      return part
+    })
+    for (const part of perRecipe) {
+      out.push(...part); out.measurements.push(...part.measurements); out.interactions.push(...part.interactions); Object.assign(out.designs, part.designs)
+      if (part.failed) out.failed = (out.failed || 0) + part.failed
     }
     for (const r of recipes.filter(r=>r.journeys?.length)) {
       const { runJourneys, journeyDefects } = require('../recipes/journeys')
@@ -405,13 +409,19 @@ async function fixRun (args, cfg) {
   if (!srcPath || !repoCfg) { const st = staticSource(head); if (st) { srcPath = st.srcRoot; repoCfg = st.repoCfg } }
   if (!srcPath || !repoCfg) throw new Error('소스 위치나 빌드 설정이 없어 다시 빌드할 수 없다. 번들된 빌드 결과 폴더만 준 검사는 수정안을 만들 수 없다. 작업 폴더(dqa check --local)나 저장소(--repo)로 검사한 뒤 수정한다')
   const srcRoot = assertAllowedPath(srcPath, cfg)
-  const ev = createRun('fix', runId) // 같은 실행 폴더의 events.jsonl에 이어 쓴다
+  // --baseline-only: 검사 직후 수정 전 기준만 미리 재서 fix-baseline/에 둔다(수정 버튼을 누르면 다시 재지 않고 쓴다).
+  // 실행 기록·진행 화면을 건드리지 않게 이벤트는 남기지 않고 사본도 따로 쓴다
+  const baselineOnly = !!args['baseline-only']
+  const ev = baselineOnly ? { ...createRun('fix', runId), event: () => {} } : createRun('fix', runId) // 같은 실행 폴더의 events.jsonl에 이어 쓴다
   const say = (msg) => ev.event('fix', msg)
   // 모든 미승인 결함을 대상으로 한다. CSS 규칙을 먼저 시도하고, 동작 결함은 제한된 코드 에이전트 루프로 검증한다.
   const requested = new Set(typeof args.defect === 'string' ? args.defect.split(',') : [])
-  const targets = original.filter((d) => !d.accepted && d.rule !== 'R5' && (!args.defect || requested.has(d.id)))
+  // S1(화면 상태 다름)은 모델이 근거를 들어 코드 결함이라고 판단한 것만 고친다. 데이터·API 상태 차이나 판단 보류는 고치지 않는다
+  const fixableState = (d) => d.rule !== 'S1' || d.state_judgment?.verdict === 'code_defect'
+  const targets = original.filter((d) => !d.accepted && d.rule !== 'R5' && fixableState(d) && (!args.defect || requested.has(d.id)))
   const judgeable = (ds) => ds.filter((d) => d.rule !== 'R5')
-  const fixDir = path.join(runDir, 'fix'); fs.mkdirSync(fixDir, { recursive: true })
+  const baseDir = path.join(runDir, 'fix-baseline')
+  const fixDir = baselineOnly ? baseDir : path.join(runDir, 'fix'); fs.mkdirSync(fixDir, { recursive: true })
   fs.rmSync(path.join(fixDir, 'comparison.json'), { force: true }); fs.rmSync(path.join(fixDir, 'fix_all.patch'), { force: true }); fs.rmSync(path.join(fixDir, 'source'), { recursive: true, force: true })
   const result = { started_at: new Date().toISOString(), run_id: runId, items: [], combined: null, llm: null, timings: [] }
   const save = () => writeJSON(path.join(fixDir, 'fixes.json'), result)
@@ -423,7 +433,12 @@ async function fixRun (args, cfg) {
   // 기준 크기와 추가 검사 크기를 모두 다시 측정한다. 시안 비교와 겹쳐도 규칙 측정을 생략하지 않는다.
   const sizes = [...new Map(m.sizes.map(x => [Array.isArray(x) ? x.join('x') : x, x])).values()]
   const designs = m.design_summary ? Object.fromEntries(Object.entries(m.design || {}).map(([k, v]) => [k, readJSON(path.join(runDir, v.json), null)]).filter(([, v]) => v)) : null
-  const scratch = path.join(home(cfg.fix.scratch), runId)
+  const scratch = path.join(home(cfg.fix.scratch), runId + (baselineOnly ? '-base' : ''))
+  // 미리 잰 기준을 쓸 수 있는 조건: 같은 소스·레시피·크기·시안·설정(키보드 재검사 사본은 같은 소스를 복사한 것이라 경로만 다르다)
+  const baseKey = cfg.performance?.prewarm_baseline && !repoCfg.runtime
+    ? sha1(JSON.stringify({ src: require('./performance').sourceDigest(srcRoot), recipes, sizes, designs, interactions: m.interact_summary, recipe_sizes: m.recipe_sizes, cfg: { ...cfg, ollama: undefined, ollama_from: undefined } }))
+    : null
+  if (baselineOnly && !baseKey) throw new Error('미리 잴 수 없는 설정입니다')
   say(`사본 만드는 중: ${srcRoot} → ${scratch}`)
   makeScratch(srcRoot, scratch, cfg)
   const appDir = path.join(scratch, repoCfg.app_dir)
@@ -436,7 +451,7 @@ async function fixRun (args, cfg) {
   const teamScripts = projectScripts(m.local?.verification_scripts ?? cfg.fix.verification_scripts, appDir)
   const modelOnly = args['repair-mode'] === 'model-only'
   if(args['repair-mode'] && !['auto','model-only'].includes(args['repair-mode'])) throw new Error('지원하지 않는 repair-mode')
-  const llmOk = args.llm !== 'off' ? await timed('model_preflight', () => preflight(cfg)) : { ok: false, reason: '--llm off' }
+  const llmOk = args.llm !== 'off' && !baselineOnly ? await timed('model_preflight', () => preflight(cfg)) : { ok: false, reason: '--llm off' }
   result.llm = llmOk.ok ? { status: 'ok', model: cfg.ollama.model } : { status: 'skipped', reason: llmOk.reason }
   result.repair_mode = modelOnly ? 'model-only' : 'auto'
   save()
@@ -448,15 +463,49 @@ async function fixRun (args, cfg) {
   let attemptNo = 0
   try {
     // Fresh baseline provides paired screenshots and detects stale measurements before editing.
-    const baselineBuild = await build(appDir, repoCfg, 'dist-dqa-baseline', cfg.fix.build_timeout_ms)
-    if (!baselineBuild.ok) throw new Error('수정 전 사본 빌드 실패: ' + baselineBuild.log)
-    say('수정 전 기준 화면과 버튼을 다시 확인합니다')
-    const before = await timed('baseline_validation', () => measureBuild(browser, path.join(appDir, 'dist-dqa-baseline'), recipes, sizes, ev, cfg, 'fix-before', designs, m.interact_summary, m.recipe_sizes, repoCfg))
-    fs.rmSync(path.join(appDir, 'dist-dqa-baseline'), { recursive: true, force: true })
+    // 검사 직후 미리 잰 기준이 같은 조건이면 그대로 쓴다. 아직 재는 중이면 끝날 때까지 기다린다
+    const cacheFile = path.join(baseDir, 'before.json'); const lockFile = path.join(baseDir, 'running.json')
+    let before = null
+    if (!baselineOnly && baseKey) {
+      before = await timed('baseline_reuse', async () => {
+        const alive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
+        const waitFrom = Date.now()
+        while (fs.existsSync(lockFile) && !fs.existsSync(cacheFile) && alive((readJSON(lockFile, {}) || {}).pid) && Date.now() - waitFrom < 180000) {
+          if (Date.now() - waitFrom < 1500) say('검사 직후 미리 재던 수정 전 기준을 기다립니다')
+          await new Promise(r => setTimeout(r, 1000))
+        }
+        const c = readJSON(cacheFile, null)
+        if (!c || c.key !== baseKey || c.failed) return null
+        return Object.assign(c.rows, { failed: c.failed, measurements: c.measurements, interactions: c.interactions, designs: c.designs, journeys: c.journeys })
+      })
+      if (before) say('검사 직후 미리 잰 수정 전 기준 화면을 씁니다(같은 소스·설정)')
+    }
+    if (!before) {
+      if (baselineOnly) writeJSON(lockFile, { pid: process.pid, started_at: new Date().toISOString() })
+      const baselineBuild = await build(appDir, repoCfg, 'dist-dqa-baseline', cfg.fix.build_timeout_ms)
+      if (!baselineBuild.ok) throw new Error('수정 전 사본 빌드 실패: ' + baselineBuild.log)
+      say('수정 전 기준 화면과 버튼을 다시 확인합니다')
+      before = await timed('baseline_validation', () => measureBuild(browser, path.join(appDir, 'dist-dqa-baseline'), recipes, sizes, ev, cfg, 'fix-before', designs, m.interact_summary, m.recipe_sizes, repoCfg))
+      fs.rmSync(path.join(appDir, 'dist-dqa-baseline'), { recursive: true, force: true })
+    }
+    if (baselineOnly) {
+      if (!before.failed) writeJSON(cacheFile, { key: baseKey, at: new Date().toISOString(), rows: [...before], failed: before.failed, measurements: before.measurements, interactions: before.interactions, designs: before.designs, journeys: before.journeys })
+      fs.rmSync(lockFile, { force: true })
+      return { baseline: !before.failed }
+    }
     if (before.failed) throw new Error('수정 전 재측정 실패. 해결 판정을 중단합니다')
     if (before.journeys.some(j=>!j.ok)) say('수정 전 사용자 흐름 실패를 기록했습니다. 중간 후보는 악화 금지, 최종 사본은 모든 흐름 통과가 필요합니다')
     const drift = compare(JSON.parse(JSON.stringify(original)), JSON.parse(JSON.stringify(before)))
-    if (drift.resolved.some(d => targets.some(t => t.id === d.id))) throw new Error('수정 전 결함이 재현되지 않습니다. 새 검사 후 수정하세요')
+    // 다시 잰 수정 전 화면에서 사라진 결함(실행마다 바뀌는 코드·애니메이션 등)은 고칠 근거가 없으므로 대상에서만 뺀다.
+    // 하나도 재현되지 않으면 검사 결과가 낡은 것이라 중단한다
+    const gone = drift.resolved.filter(d => targets.some(t => t.id === d.id)).map(d => d.id)
+    if (gone.length) {
+      result.not_reproduced = gone
+      for (let i = targets.length - 1; i >= 0; i--) if (gone.includes(targets[i].id)) targets.splice(i, 1)
+      if (!targets.length) throw new Error('수정 전 결함이 재현되지 않습니다. 새 검사 후 수정하세요')
+      say(`수정 전 화면을 다시 재니 결함 ${gone.length}건이 재현되지 않아 수정 대상에서 뺍니다(실행마다 바뀌는 값일 수 있음): ${gone.slice(0, 5).join(', ')}`)
+      save()
+    }
     for (const d of targets) {
       const size = d.widths?.[0]
       const measured = before.measurements.find(x => x.screen === d.screen && (!size || x.w === size.w && x.h === size.h))
@@ -511,7 +560,10 @@ async function fixRun (args, cfg) {
         if (b.ok) {
           say(`${label}: 빌드 ${(b.ms / 1000).toFixed(1)}초, 검증 시작`)
           const sourceHash = cfg.performance?.reuse_static_validation && !repoCfg.build_args && !repoCfg.runtime ? perf.sourceDigest(scratch) : null
-          const cacheKey = sourceHash ? validationContext + ':' + sourceHash : null
+          // node_modules가 있어 사본 전체 지문을 못 만들면(Expo 등), 같은 원본 사본에 적용한 변경 결과 지문으로 같은 사본인지 본다.
+          // 시도마다 원본으로 되돌린 뒤 적용하므로 변경 지문이 같으면 빌드 입력 소스가 같다
+          const patchKey = !sourceHash && cfg.performance?.reuse_static_validation && !repoCfg.runtime ? validationContext + ':patch:' + fingerprint : null
+          const cacheKey = sourceHash ? validationContext + ':' + sourceHash : patchKey
           let after = null
           if (final && cacheKey && perf.reusable(lastValidation, cacheKey)) {
             after = lastValidation.after
@@ -572,7 +624,7 @@ async function fixRun (args, cfg) {
                 say(`팀 검증 스크립트 ${failed.name} 실패로 후보를 보류합니다`)
               }
             }
-            if (!final && cacheKey && cacheKey === validationContext + ':' + perf.sourceDigest(scratch)) lastValidation = { key: cacheKey, after, verdict: { ...verdict, build_ok: b.ok }, attempt: attemptNo }
+            if (!final && cacheKey && (patchKey ? cacheKey === patchKey : cacheKey === validationContext + ':' + perf.sourceDigest(scratch))) lastValidation = { key: cacheKey, after, verdict: { ...verdict, build_ok: b.ok }, attempt: attemptNo }
             if (final && after === lastValidation?.after) verdict.validation_reused_from = lastValidation.attempt
             if (final) {
               const { comparison } = require('./comparison')
@@ -618,6 +670,7 @@ async function fixRun (args, cfg) {
         task.status = 'environment'; attemptedTasks--; checkpoint()
         say(`${d.rule} ${d.labels.slice(0, 2).join(',')}: ${item.skipped}`); save(); continue
       }
+      if (d.rule === 'S1' && !fixableState(d)) { item.skipped = '구현 화면이 시안과 다른 상태(로그인·데이터·권한)로 열려 비교할 수 없습니다. 코드를 고치지 않고 검사 준비 단계(.dqa.json prepare)를 맞춰야 합니다'; task.status = 'environment'; attemptedTasks--; checkpoint(); say(`S1 ${d.labels.slice(0, 2).join(',')}: ${item.skipped}`); save(); continue }
       if (d.judge && d.judge.status === 'ok' && d.judge.verdict !== '결함') { item.skipped = `보고서 에이전트 판정이 "${d.judge.verdict}"라 고치지 않는다`; say(`${d.rule} ${d.labels.slice(0, 2).join(',')}: ${item.skipped}`); save(); continue }
       const sourceRecipe = recipes.find(recipe => recipe.id === d.screen)
       const r = await codeAgent(d, { cfg, srcRoot, srcDir: repoCfg.src_dir, journeyEvidence: relatedJourneyEvidence(d, before.journeys), images: cfg.ollama.repair_images && d.kind === 'design' ? [m.design?.[d.screen]?.png, d.evidence?.[0]?.shot].filter(Boolean).map(f => path.join(runDir, f)) : [], sourceHints: sourceRecipe?.source_hints || [], screenHints: screenHintsFor(task.affected_screens || [d.screen]), sourceWindows: sourceRecipe?.source_windows, tryEdits, say, modelOnly, firstEdits: modelOnly ? [] : proposals.get(d.id), targetIds: task.target_ids, taskTargets: targets.filter(x=>task.target_ids.includes(x.id)).map(x=>({id:x.id,screen:x.screen,rule:x.rule,labels:x.labels,values:x.design?.values})), appContracts: plan.contracts, appSources: plan.code_usage, onModelCall: row => { result.timings.push({ stage: 'model_action', task: task.id, ...row }); checkpoint() }, onObservation: o => { (task.observations ||= []).push({at:new Date().toISOString(),...o}); checkpoint() }, onAction: a => { task.decisions.push({ at: new Date().toISOString(), ...a }); checkpoint() }, llm: llmOk.ok })

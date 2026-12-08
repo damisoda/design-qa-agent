@@ -30,11 +30,25 @@ function inspect (local, cfg) {
   const bindings = saved.local === dir ? (saved.screens || []) : []
   return { ok:true, local:dir, input_local:local.trim(), name:project.name, kind:project.kind, build_error:buildError, ...found, bindings, saved_at:saved.saved_at || null }
 }
+// .dqa.json "prepare": { set_storage, screens: { <화면 이름 또는 주소>: { start, steps, ready, set_storage } } }
+// 화면을 열기 전에 로그인 상태를 넣고 앱 안에서 눌러 들어가게 한다(주소만으로 열 수 없는 화면)
+function prepared (prepare, screen) {
+  if (!prepare || typeof prepare !== 'object') return {}
+  const own = (prepare.screens || {})[screen.screen_name] || (prepare.screens || {})[screen.path] || null
+  const storage = { ...(prepare.set_storage || {}), ...((own && own.set_storage) || {}) }
+  const out = Object.keys(storage).length ? { set_storage: storage } : {}
+  if (!own) return out
+  if (own.start && typeof own.start.path === 'string' && own.start.path.startsWith('/')) out.start = { path: own.start.path }
+  if (Array.isArray(own.steps)) out.steps = own.steps
+  if (own.ready && typeof own.ready === 'object') out.ready = { stable_ms: 400, ...own.ready }
+  return out
+}
 function connect (body, cfg, { designRequired = true, variants = false } = {}) {
   const info = inspect(body.local, cfg)
   if (info.build_error) throw new Error(info.build_error)
   if (!Array.isArray(body.screens) || !body.screens.length || body.screens.length > 50) throw new Error('연결할 화면을 1~50개 선택해 주세요.')
   const names = new Set(require('../design/library').list().map(d => d.name))
+  const prepare = readJSON(path.join(info.local, '.dqa.json'), {}).prepare || null
   const rows=[]; const recipes=[]; const design={}; const generated=[]; const seen=new Set()
   for (const input of body.screens) {
     const variant = variants && input?.variant
@@ -64,7 +78,10 @@ function connect (body, cfg, { designRequired = true, variants = false } = {}) {
       const settings = original ? {
         ...template, stubs: _stubs, ...(template.fixtures && { fixtures: path.resolve(path.dirname(_file), template.fixtures) })
       } : { start:{path:p},steps:[],ready:{stable_ms:400},scan:{root:'body',scroll:'auto',ignore:[]} }
-      generated.push({...settings,id,version:1,title:screen.title || p,app:info.name,_project:info.local,widths:sizes})
+      // 화면을 그리는 소스 파일을 알면(PR 링크 흐름의 화면 탐색) 수정 에이전트가 그 파일부터 읽도록 힌트로 남긴다
+      const src = typeof (input.source || screen.source) === 'string' ? String(input.source || screen.source) : ''
+      const hints = !settings.source_hints && src && !path.isAbsolute(src) && !src.split(/[\\/]/).includes('..') ? { source_hints: [src] } : {}
+      generated.push({...settings,...hints,...prepared(prepare,screen),id,version:1,title:screen.title || p,app:info.name,_project:info.local,widths:sizes})
     }
     recipes.push(id)
     if (input.design) design[id] = input.design
@@ -93,4 +110,4 @@ function validateCheckScope (ids, args) {
   if (m.targets.base && (!args['base-url'] || !same(args['base-src'], m.targets.base.src))) throw new Error('비교 기준 사본이 일치하지 않습니다')
   validateScope(ids, m.local?.project)
 }
-module.exports={inspect,connect,validateScope,validateCheckScope,stateDir}
+module.exports={inspect,connect,prepared,validateScope,validateCheckScope,stateDir}

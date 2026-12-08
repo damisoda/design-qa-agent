@@ -18,11 +18,23 @@ async function openAndExtract (browser, { origin, recipe, w, h, cfg, widths }) {
   const blocked = []
   const ctx = await newContext(browser, { origin, width: w, height: h, clock: recipe.clock, allowHosts: recipe.allow_hosts, blocked, stubs: recipe._stubs, stubbed: [] })
   const page = await ctx.newPage()
+  // 화면이 부른 API(fetch·XHR) 응답을 적어 둔다. 화면이 시안과 다른 상태로 열렸을 때(S1) 모델이 데이터 상태 차이인지 판단하는 근거다
+  const api = []; const reading = []
+  page.on('response', res => {
+    const rt = res.request().resourceType()
+    if (rt !== 'fetch' && rt !== 'xhr') return
+    let where = res.url(); try { const u = new URL(where); where = u.pathname + (u.search ? '?…' : '') } catch {}
+    const row = { method: res.request().method(), path: where.slice(0, 120), status: res.status() }
+    api.push(row)
+    if (row.status >= 400) reading.push(res.text().then(t => { row.body = String(t).replace(/\s+/g, ' ').slice(0, 240) }).catch(() => {}))
+  })
+  page.on('requestfailed', req => { const rt = req.resourceType(); if (rt === 'fetch' || rt === 'xhr') { let where = req.url(); try { where = new URL(where).pathname } catch {} api.push({ method: req.method(), path: where.slice(0, 120), status: 0, body: String(req.failure()?.errorText || '연결 실패').slice(0, 120) }) } })
   try {
     await enterScreen(page, recipe, { origin, stepMs: cfg.timeouts.step_ms, gotoMs: cfg.timeouts.goto_ms, settleMs: cfg.timeouts.settle_ms })
     await fonts(page); await settle(page, { stableMs: 200, timeoutMs: 2000 })
     const dom = await page.evaluate(dqaDesignDom, { widths, runtime_text: recipe.runtime_text })
-    dom.blocked = blocked
+    await Promise.all(reading)
+    dom.blocked = blocked; dom.api = api.slice(0, 30)
     return { ctx, page, dom }
   } catch (e) { await ctx.close().catch(() => {}); throw e }
 }
@@ -72,6 +84,10 @@ async function designPass (browser, { origin, recipe, spec, side, ref, run, cfg,
       it.impl_value = `외부 글꼴(${fontHosts.join(', ')}) 요청이 검사 중 막힘`
       it.text = `글꼴: 시안 글꼴 ${it.design_value}가 검사 화면에 없다. 구현은 외부 글꼴(${fontHosts.join(', ')})을 불러오는데 dqa가 검사 중 외부 요청을 막아 적용 여부를 확인하지 못했다(레시피 allow_hosts에 넣으면 확인할 수 있다) · 글자 ${it.count || 1}개`
     }
+  }
+  // S1(화면 상태 다름)에는 판단 근거를 붙인다: 구현 화면 글자, 시안에만 있는 글자, 화면이 받은 API 응답
+  for (const it of cmp.issues.filter((x) => x.rule === 'S1')) {
+    it.state = { impl_texts: [...new Set((a.dom.texts || []).map((t) => String(t.full || t.own || '').trim()).filter(Boolean))].slice(0, 15), missing_texts: it.missing_texts || [], api: a.dom.api || [], source: (recipe.source_hints || [])[0] || null }
   }
   const outline = cmp.issues.filter((x) => x.dom).map((x) => ({ i: x.dom.i }))
   if (outline.length) { await a.page.evaluate(dqaDesignOutline, outline); await a.page.screenshot({ path: run.file(marked) }) }

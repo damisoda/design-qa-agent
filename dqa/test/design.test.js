@@ -264,3 +264,18 @@ test('grouped CSS selectors only widen the measured control hit area', () => {
  assert.equal(edits[0].replace,'.nav,.counter{font-weight:600}\n.counter{min-width:44px;min-height:44px}')
  }finally{fs.rmSync(dir,{recursive:true,force:true})}
 })
+
+test('모서리: 짧은 변의 절반을 넘는 반지름은 같은 알약 모양으로 보고, 손그림 SVG 노드의 반지름은 보지 않는다', () => {
+  const mk = (rd, ir, extra = {}) => {
+    const spec = { base: '375x812', frame: { width: 375, height: 812, fill: { hex: '#FFFFFF' } }, nodes: [
+      { id: 'p', name: 'Button 참여하기', type: 'FRAME', x: 20, y: 700, w: 335, h: 54, fill: { hex: '#111111', opacity: 1 }, radius: rd, ...extra, children: [
+        { id: 't', name: '참여하기', type: 'TEXT', x: 150, y: 716, w: 80, h: 20, text: { content: '참여하기', fontSize: 16, fontWeight: 700, color: { hex: '#FFFFFF' } } }] }] }
+    const dom = { texts: [T(2, '참여하기', B(150, 716, 80, 20), { fontSize: 16, fontWeight: 700, color: '#FFFFFF', lineHeight: null }, { anc: [1, 0] })], boxes: [{ i: 1, tag: 'div', cls: [], pcls: [], label: '참여하기', path: 'div1', anc: [0], box: B(20, 700, 335, 54), fill: '#111111', raw: { hex: '#111111', a: 1 }, gradient: false, border: null, radius: ir }] }
+    return compareDesign(spec, dom, null).issues.filter((x) => x.metric === 'radius_diff')
+  }
+  assert.deepStrictEqual(mk(27, 29), [], '54px 높이에서 27과 29는 둘 다 알약')
+  assert.deepStrictEqual(mk(29, 999), [])
+  assert.strictEqual(mk(12, 29).length, 1, '12는 알약이 아니라 잡는다')
+  assert.deepStrictEqual(mk(0, 29, { drawn: true }), [], '손그림 윤곽은 CSS 반지름이 모양이 아니다')
+  assert.strictEqual(mk(0, 29).length, 1)
+})

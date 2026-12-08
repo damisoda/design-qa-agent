@@ -28,7 +28,12 @@ function coverage (before, after) {
     if (a && (a.page_errors || []).length > (b.page_errors || []).length) errors.push(`${key(b)} 실행 오류 증가`)
     if(a && Array.isArray(b.content) && Array.isArray(a.content)) {
       const counts=new Map();for(const c of a.content)counts.set(c,(counts.get(c)||0)+1)
-      let missing=0;for(const c of b.content){const n=counts.get(c)||0;if(n)counts.set(c,n-1);else missing++}
+      let missing=0;const lost=[];for(const c of b.content){const n=counts.get(c)||0;if(n)counts.set(c,n-1);else lost.push(c)}
+      // 초대 코드처럼 실행마다 새로 만들어지는 값(대문자·숫자 코드)은 같은 모양의 값이 남아 있으면 같은 콘텐츠로 본다
+      // 콘텐츠 항목은 '태그|역할|글자'다. 글자 부분만 모양으로 바꿔 비교한다
+      const shape=c=>{const i=String(c).lastIndexOf('|');const head=String(c).slice(0,i+1);const t=String(c).slice(i+1);return /^(?=.*[\d-])[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(t)&&t.length>=6?head+t.replace(/[A-Z0-9]/g,'X'):null}
+      const spare=[...counts].flatMap(([c,n])=>Array(n).fill(c)).map(shape)
+      for(const c of lost){const s=shape(c);const k=s?spare.indexOf(s):-1;if(k>=0)spare.splice(k,1);else missing++}
       if(missing) errors.push(`${key(b)} 화면 콘텐츠 ${missing}개가 없어 삭제·숨김 여부 확인 필요`)
     } else if (a && Math.max(0, ...(a.steps || []).map(s => s.leaves || 0)) < Math.max(0, ...(b.steps || []).map(s => s.leaves || 0))) errors.push(`${key(b)} 화면 요소가 줄어 삭제·숨김 여부 확인 필요`)
   }

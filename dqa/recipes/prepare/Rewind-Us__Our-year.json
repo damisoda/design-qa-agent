@@ -1,0 +1,28 @@
+{
+  "_note": "Our-year 예시 모드(EXPO_PUBLIC_DEMO=1)의 앱 안 가짜 서버로 로그인 상태와 방을 만든 뒤 화면을 연다. 저장소는 바꾸지 않는다.",
+  "screens": {
+    "Home": {
+      "set_storage": { "ouryear.demoSession": { "access_token": "demo-dqa@example.com", "token_type": "bearer", "expires_in": 3600, "user": { "id": "demo-dqa@example.com", "email": "dqa@example.com", "identities": [{ "provider": "email" }] } } },
+      "start": { "path": "/" },
+      "ready": { "text": "아직 앨범이 없어요" }
+    },
+    "JoinCode": {
+      "set_storage": { "ouryear.demoSession": { "access_token": "demo-dqa@example.com", "token_type": "bearer", "expires_in": 3600, "user": { "id": "demo-dqa@example.com", "email": "dqa@example.com", "identities": [{ "provider": "email" }] } } },
+      "start": { "path": "/" },
+      "steps": [{ "wait_text": "아직 앨범이 없어요" }, { "click": { "aria": "새 앨범" } }],
+      "ready": { "text": "초대 코드를 만들어 친구에게 보내요" }
+    },
+    "Room": {
+      "set_storage": { "ouryear.demoSession": { "access_token": "demo-dqa@example.com", "token_type": "bearer", "expires_in": 3600, "user": { "id": "demo-dqa@example.com", "email": "dqa@example.com", "identities": [{ "provider": "email" }] } } },
+      "start": { "path": "/" },
+      "steps": [{ "wait_text": "아직 앨범이 없어요" }, { "click": { "aria": "새 앨범" } }, { "click": { "text": "초대 코드를 만들어 친구에게 보내요" } }],
+      "ready": { "text": "초대 코드" }
+    },
+    "Select": {
+      "set_storage": { "ouryear.demoSession": { "access_token": "demo-dqa@example.com", "token_type": "bearer", "expires_in": 3600, "user": { "id": "demo-dqa@example.com", "email": "dqa@example.com", "identities": [{ "provider": "email" }] } } },
+      "start": { "path": "/" },
+      "steps": [{ "wait_text": "아직 앨범이 없어요" }, { "click": { "aria": "새 앨범" } }, { "click": { "text": "초대 코드를 만들어 친구에게 보내요" } }, { "wait_text": "들어왔어요", "timeout": 9000 }, { "click": { "text": "사진 고르기", "exact": true } }],
+      "ready": { "text": "2026년 사진에서 골라요" }
+    }
+  }
+}
