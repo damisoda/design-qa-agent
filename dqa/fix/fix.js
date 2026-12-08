@@ -417,7 +417,9 @@ async function fixRun (args, cfg) {
   // 모든 미승인 결함을 대상으로 한다. CSS 규칙을 먼저 시도하고, 동작 결함은 제한된 코드 에이전트 루프로 검증한다.
   const requested = new Set(typeof args.defect === 'string' ? args.defect.split(',') : [])
   // S1(화면 상태 다름)은 모델이 근거를 들어 코드 결함이라고 판단한 것만 고친다. 데이터·API 상태 차이나 판단 보류는 고치지 않는다
-  const fixableState = (d) => d.rule !== 'S1' || d.state_judgment?.verdict === 'code_defect'
+  const offState = (d) => (d.evidence || []).some((e) => e.metric === 'disabled_state')
+  // 꺼진 버튼 색 차이(disabled_state)는 상태 차이라 색을 고치면 틀린 수정이 된다: 수정 대상에서 뺀다
+  const fixableState = (d) => !offState(d) && (d.rule !== 'S1' || d.state_judgment?.verdict === 'code_defect')
   const targets = original.filter((d) => !d.accepted && d.rule !== 'R5' && fixableState(d) && (!args.defect || requested.has(d.id)))
   const judgeable = (ds) => ds.filter((d) => d.rule !== 'R5')
   const baseDir = path.join(runDir, 'fix-baseline')
