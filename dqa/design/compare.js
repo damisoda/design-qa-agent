@@ -73,8 +73,18 @@ function pickBox (dn, t) {
 function * compareSteps (spec, dom, alt, opt = {}, tall = null) {
   const nodes = flatten(spec)
   const issues = []; const unmeasured = []; const buttonPositions = []
-  // 구현에서 누를 수 없는 상태(입력 전 비활성 버튼)의 색은 시안의 누를 수 있는 상태와 비교하지 않는다(상태 차이)
-  const add = (rule, metric, value, threshold, text, unit, extra) => (rule === 'D2' && unit.t && unit.t.off) ? null : issues.push({ rule, metric, value: R(value * 10) / 10, threshold, text, dom: unit.t ? pick(unit.t, unit.b) : null, design: { id: unit.n.id, name: unit.n.name, type: unit.n.type, box: { x: unit.n.x, y: unit.n.y, w: unit.n.w, h: unit.n.h }, text: unit.n.text ? unit.n.text.content : null }, ...(extra || {}) })
+  // 구현에서 누를 수 없는 상태(입력 전 비활성 버튼)의 색 차이는 색 결함으로 세지 않고, 버튼마다 "꺼진 상태로 열려 시안과 색이 다르다" 후보 한 건으로 모은다.
+  // 시안은 보통 누를 수 있는 상태라 색을 고치면 틀린 수정이 된다(수정 대상에서 뺀다, fix.js). 입력을 채운 상태로 다시 재거나 꺼진 상태 색이 시안에 있는지 사람이 본다
+  const offDiffs = new Map()
+  const offButton = (t) => [t.i, ...(t.anc || [])].map((i) => (dom.boxes || []).find((b) => b.i === i && b.off)).find(Boolean)
+  const add = (rule, metric, value, threshold, text, unit, extra) => {
+    if (rule === 'D2' && unit.t && unit.t.off) {
+      const btn = offButton(unit.t); const key = btn ? btn.i : unit.t.i
+      const g = offDiffs.get(key) || { unit, btn, parts: [] }; g.parts.push({ metric, text, design_value: extra && extra.design_value, impl_value: extra && extra.impl_value }); offDiffs.set(key, g)
+      return null
+    }
+    return issues.push({ rule, metric, value: R(value * 10) / 10, threshold, text, dom: unit.t ? pick(unit.t, unit.b) : null, design: { id: unit.n.id, name: unit.n.name, type: unit.n.type, box: { x: unit.n.x, y: unit.n.y, w: unit.n.w, h: unit.n.h }, text: unit.n.text ? unit.n.text.content : null }, ...(extra || {}) })
+  }
   const pick = (t, b) => ({ i: t.i, tag: t.tag, cls: t.cls, pcls: t.pcls, label: t.label, path: t.path, representation: t.representation || null, components: t.components || [], box: b || t.box })
   const tokenOf = (hex) => { if (!hex) return null; const k = Object.keys(spec.tokens || {}).find((k) => String(spec.tokens[k]).toUpperCase() === String(hex).toUpperCase()); return k || null }
   const named = (hex, tok) => `${hex}${tok ? `(${tok})` : tokenOf(hex) ? `(${tokenOf(hex)})` : ''}`
@@ -256,6 +266,8 @@ function * compareSteps (spec, dom, alt, opt = {}, tall = null) {
     const u = textUnitOf.get(n.idx)
     const unit = { n, t: { ...best.b, label: best.b.label }, b: best.b.box, box: true }
     const visibleFill = paints(n) ? effectiveFill(n) : null
+    // 꺼진 버튼은 배경이 비어 있어도(투명) 시안 채움과 다르다고 적는다(꺼진 상태 후보 한 건에 모인다)
+    if (visibleFill && !best.b.fill && best.b.off) add('D2', 'fill_diff', 1, TOL.color, `배경색: 시안 ${visibleFill}, 구현 없음`, unit, { design_value: visibleFill, impl_value: '없음', prop: 'background-color' })
     if (visibleFill && best.b.fill && !best.b.gradient && cdist(visibleFill,best.b.fill)>=TOL.color)
       add('D2','fill_diff',cdist(visibleFill,best.b.fill),TOL.color,`배경색(합성 후): 시안 ${visibleFill}, 구현 ${best.b.fill}`,unit,{design_value:visibleFill,impl_value:best.b.fill,prop:'background-color',token:n.fill.token||tokenOf(n.fill.hex)})
     // 채움도 테두리도 없는 노드의 모서리는 보이지 않는다(그림 노드는 사진 모서리라 본다)
@@ -473,6 +485,13 @@ function * compareSteps (spec, dom, alt, opt = {}, tall = null) {
   // 시안 글자의 절반 넘게 없으면 화면이 시안과 다른 상태(로그인 전, 데이터 없음, 권한 요청 등)로 열린 것이다.
   // 요소마다 빠짐·간격을 늘어놓지 않고 한 건으로 알린다(준비 단계나 예시 데이터가 필요하다)
   const missingN = issues.filter(i => i.rule === 'M1').length
+  for (const { unit, btn, parts } of offDiffs.values()) {
+    const label = norm((btn && (btn.buttonText || btn.label)) || unit.t.full || unit.n.name || '').slice(0, 30)
+    const what = parts.map((p) => p.metric === 'color_diff' ? `글자색 시안 ${p.design_value}·구현 ${p.impl_value}` : p.metric === 'fill_diff' ? `배경 시안 ${p.design_value}·구현 ${p.impl_value}` : p.text).join(', ')
+    issues.push({ rule: 'D2', metric: 'disabled_state', value: parts.length, threshold: 1, text: `구현 버튼 "${label}"이 누를 수 없는 상태(disabled)로 열려 시안과 색이 다르다: ${what}. 시안은 누를 수 있는 상태다(입력을 채운 상태로 다시 재거나, 꺼진 상태 색이 시안에 있는지 확인)`,
+      dom: pick(btn || unit.t, btn ? btn.box : unit.b), design: { id: unit.n.id, name: unit.n.name, type: unit.n.type, box: { x: unit.n.x, y: unit.n.y, w: unit.n.w, h: unit.n.h }, text: unit.n.text ? unit.n.text.content : null },
+      design_value: parts.map((p) => p.design_value).filter(Boolean).join(' / ') || '누를 수 있는 상태', impl_value: '누를 수 없는 상태(disabled)', prop: '버튼 상태', parts })
+  }
   if (dTexts.length >= 6 && missingN >= 5 && missingN >= dTexts.length * 0.5) {
     const kept = issues.filter(i => i.rule === 'G1')
     const missingTexts = [...new Set(issues.filter(i => i.rule === 'M1').map(i => i.design?.text).filter(Boolean))].slice(0, 12)
@@ -508,7 +527,7 @@ function designDefects (issues, { screen, side, ref, w, h, shot, marked }) {
     const fp = font ? `design|${it.rule}|font:${it.design_value}:${it.font_kind}:${it.font_kind === 'diff' ? it.impl_value : ''}` : `design|${it.rule}|${it.design && it.design.id ? `node:${it.design.id}` : it.dom.path}`
     return {
       id: `${screen.replace(/\//g, '-')}-${it.rule}-${sha1(fp).slice(0, 6)}`,
-      rule: it.rule, rule_name: RULE_NAME[it.rule] || EXTRA_RULES[it.rule]?.name, severity: it.font_kind === 'blocked' || it.blocked ? '사람 확인 필요' : SEVERITY[it.rule] || EXTRA_RULES[it.rule]?.severity, kind: 'design',
+      rule: it.rule, rule_name: it.metric === 'disabled_state' ? '버튼 상태 다름' : RULE_NAME[it.rule] || EXTRA_RULES[it.rule]?.name, severity: it.font_kind === 'blocked' || it.blocked || it.metric === 'disabled_state' ? '사람 확인 필요' : SEVERITY[it.rule] || EXTRA_RULES[it.rule]?.severity, kind: 'design',
       screen, side, ref, fps: [fp], labels: [label.slice(0, 40)],
       elements: [{ fp, label: label.slice(0, 40), tag: it.dom ? it.dom.tag : null, cls: it.dom ? it.dom.cls : [], pcls: it.dom ? it.dom.pcls : [], path: it.dom ? it.dom.path : null, representation: it.dom?.representation || null, components: it.dom?.components || [], box: it.dom ? it.dom.box : null, design: it.design }],
       widths: [{ w, h, px: Math.max(...items.map((x) => x.value)), metric: it.metric, canvas_px: Math.max(...items.map((x) => x.value)), items: items.length, scroll_y: 0, step: 0, shot: marked || null, clean: shot || null, text: items.map((x) => x.text).join(' · ') }],

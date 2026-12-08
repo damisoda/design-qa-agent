@@ -263,7 +263,7 @@ window.DqaResults = (() => {
     const refixBlocked = !!C.D.fix
     const canFix = !C.ctx.DqaState.incomplete(C.D.m) && (C.D.j.fixable ? C.D.j.fixable.ok : true) && !C.D.j.running
     // 모델이 데이터 상태 차이·판단 보류로 본 S1은 고칠 코드가 없으므로 수정 버튼을 두지 않는다
-    const stateOnly = d.rule === 'S1' && d.state_judgment?.verdict !== 'code_defect'
+    const stateOnly = (d.rule === 'S1' && d.state_judgment?.verdict !== 'code_defect') || (d.evidence || []).some((e) => e.metric === 'disabled_state')
     const refix = stateOnly ? '' : refixBlocked ? `<button class="btn" disabled title="이미 수정 기록이 있는 검사입니다">${Icon('sparkle')}이 결함만 다시 고치고 검증</button><p class="refix">이 검사에는 이미 수정과 검증 기록이 있습니다. 다시 고치면 그 기록을 덮어쓰므로, 새로 검사한 뒤 고쳐 주세요.</p>`
       : canFix ? `<button class="btn" data-refix="1">${Icon('sparkle')}이 결함만 고치고 검증</button>` : `<p class="refix">${esc((C.D.j.fixable && C.D.j.fixable.reason) || '이 검사는 사본을 만들 수 없어 코드를 고치지 않습니다.')}</p>`
     const accept = d.accepted ? `<div class="decided-note">${Icon('check')}<span>의도한 차이로 표시했습니다. 다음 검사부터 접힙니다.</span><button class="linkbtn" data-unaccept="1">되돌리기</button></div>` : `<button class="btn" data-accept="1">${Icon('check')}의도한 것으로 표시</button>`

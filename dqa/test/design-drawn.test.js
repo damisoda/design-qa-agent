@@ -33,7 +33,7 @@ test('SD Gothic Neo 시안과 애플 시스템 글꼴 구현은 같은 글꼴로
   assert.ok(!sameFamily('Roboto', 'SDNeo'))
 })
 
-test('구현이 누를 수 없는 상태인 버튼은 시안과 색이 달라도 D2로 세지 않는다', () => {
+test('구현이 누를 수 없는 상태인 버튼의 색 차이는 꺼진 상태 후보 한 건으로 모은다', () => {
   const { compareDesign } = require('../design/compare')
   const spec = { frame: { width: 390, height: 844 }, nodes: [
     { id: 'b', name: 'Button 로그인', type: 'FRAME', x: 20, y: 700, w: 350, h: 52, fill: { hex: '#9C3A32', opacity: 1 }, radius: 0, children: [
@@ -47,7 +47,13 @@ test('구현이 누를 수 없는 상태인 버튼은 시안과 색이 달라도
       { i: 4, box: box(20, 200, 60, 20), line: box(20, 200, 60, 20), full: '비밀번호', own: '비밀번호', style: { fontSize: 14 }, anc: [] }] })
   const d2 = (r) => (r.issues || r).filter(i => i.rule === 'D2').length
   assert.ok(d2(compareDesign(spec, dom(false))) >= 1, '누를 수 있는 버튼이면 색 차이를 잡는다')
-  assert.equal(d2(compareDesign(spec, dom(true))), 0)
+  const off = compareDesign(spec, dom(true)).issues.filter(i => i.rule === 'D2')
+  assert.deepEqual(off.map(i => i.metric), ['disabled_state'], '꺼진 버튼은 색 결함 대신 꺼진 상태 후보 한 건')
+  assert.equal(off[0].dom.i, 1)
+  assert.match(off[0].text, /로그인.*누를 수 없는 상태.*배경 시안 #9C3A32·구현 #FFFFFF.*글자색 시안 #FFFFFF·구현 #6B6B6B/)
+  // 꺼진 버튼 배경이 투명이어도 시안 채움과 다르다고 적는다
+  const clear = dom(true); clear.boxes[0].fill = null; clear.boxes[0].raw = null
+  assert.match(compareDesign(spec, clear).issues.find(i => i.metric === 'disabled_state').text, /배경 시안 #9C3A32·구현 없음/)
 })
 
 test('같은 자리 같은 크기의 짧은 값이 다르면 실행 값으로 보고, 시안 글자 절반 넘게 없으면 화면 상태 다름 한 건으로 묶는다', () => {
