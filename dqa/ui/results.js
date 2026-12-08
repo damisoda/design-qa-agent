@@ -8,7 +8,7 @@ window.DqaResults = (() => {
   const ST = {}
   let C = null // 화면 상태(현재 실행)
 
-  const fmt = (metric, v) => v == null || v === '' ? '—' : metric === 'contrast_x100' ? `${(Number(v) / 100).toFixed(2)}:1` : metric === 'lines' ? `${v}줄` : metric === 'height_ratio' ? `${v}배` : /_pct$/.test(metric || '') ? `${v}%` : /px$|^$|undefined/.test(String(metric)) || !metric ? `${v}px` : `${v}`
+  const fmt = (metric, v) => v == null || v === '' ? '—' : /contrast_x100$/.test(metric || '') ? `${(Number(v) / 100).toFixed(2)}:1` : metric === 'lines' ? `${v}줄` : metric === 'height_ratio' ? `${v}배` : /_pct$/.test(metric || '') ? `${v}%` : /px$|^$|undefined/.test(String(metric)) || !metric ? `${v}px` : `${v}`
   const basis = (w) => { const m = String(w.text || '').match(/기준\s*\(?\s*([^)\s,]+)/); return m ? m[1] : '—' }
   const sizeKey = (s) => Array.isArray(s) ? s.slice(0, 2).join('x') : String(s)
   const sizeLabel = (s) => String(s).replace('x', '×')
